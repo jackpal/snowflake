@@ -765,7 +765,7 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
     max_slope = max(max_slope, 1.0 - cos_i);
 
     // Analytic grazing/curvature variance estimate for reflection-only specular AA
-    let edge_var = 0.025 + 0.18 * pow(1.0 - cos_i, 2.0) + f32(bounce) * 0.03;
+    let edge_var = 0.065 + 0.22 * pow(1.0 - cos_i, 2.0) + f32(bounce) * 0.05;
 
     let n1 = select(1.0, N_GREEN, inside);
     let n2 = select(N_GREEN, 1.0, inside);

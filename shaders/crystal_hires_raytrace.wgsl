@@ -335,7 +335,7 @@ fn trace_hd_ray(
 
     let cos_i = clamp(dot(-dir, n), 0.0, 1.0);
     max_slope = max(max_slope, 1.0 - cos_i);
-    let edge_var = 0.025 + 0.16 * pow(1.0 - cos_i, 2.0) + f32(bounce) * 0.03;
+    let edge_var = 0.065 + 0.22 * pow(1.0 - cos_i, 2.0) + f32(bounce) * 0.05;
 
     let n1 = select(1.0, N_GREEN, inside);
     let n2 = select(N_GREEN, 1.0, inside);
@@ -346,8 +346,8 @@ fn trace_hd_ray(
     // Sinc-damped thin-film interference along internal growth-ring seams & cavities
     if (cav_mask > 0.08 && u.studio_mode != 2u) {
       let gap_nm = 220.0 + age_v * 480.0;
-      let d_grad_nm = 85.0 + (1.0 - cos_i) * 380.0;
-      accum = accum + throughput * thin_film_rgb_aa(gap_nm, cos_i, d_grad_nm) * cav_mask * 2.1;
+      let d_grad_nm = 140.0 + (1.0 - cos_i) * 420.0;
+      accum = accum + throughput * thin_film_rgb_aa(gap_nm, cos_i, d_grad_nm) * cav_mask * 1.9;
     }
 
     let refl_env = eval_environment(r_dir, u.studio_mode, edge_var);
