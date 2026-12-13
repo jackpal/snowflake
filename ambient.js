@@ -14,13 +14,16 @@ import {
   createBackdropPipeline,
   createBlitPipeline,
   createNeonBackdropPipeline,
+  createCrystalPipeline,
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=20';
+} from './gpu.js?v=21';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
+import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=35';
-import { mountLab } from './lab.js?v=39';
+import { ReiterGrower } from './reiter_grower.js?v=1';
+import { mountLab } from './lab.js?v=40';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.
@@ -69,6 +72,8 @@ const state = {
   bellPulse: 0,
   bells: null,
   backdropTarget: null,
+  reiterGrower: null,
+  reiterQueue: [],
   activeMode: '3d', // '3d' | '2d'
   activeView: 'screensaver', // 'screensaver' | 'lab'
   labHandle: null,
@@ -135,7 +140,7 @@ function shuffle(arr) {
   return arr;
 }
 
-function makeSlot(isHero, idx, device, hiresPipe) {
+function makeSlot(isHero, idx, device, hiresPipe, crystalPipe) {
   const uniformBuffer = device.createBuffer({
     size: 80,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -144,13 +149,30 @@ function makeSlot(isHero, idx, device, hiresPipe) {
   const f32 = new Float32Array(data);
   const u32 = new Uint32Array(data);
 
+  const dnaUniformBuffer = device.createBuffer({
+    size: 112,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const dnaData = new ArrayBuffer(112);
+  const dnaF32 = new Float32Array(dnaData);
+  const dnaU32 = new Uint32Array(dnaData);
+  const dnaBindGroup = crystalPipe.makeBindGroupWithBuffer(dnaUniformBuffer);
+
   const slot = {
     isHero,
     idx,
+    kind: 'hires', // 'hires' | 'dna' | 'reiter'
     uniformBuffer,
     data,
     f32,
     u32,
+    dnaUniformBuffer,
+    dnaData,
+    dnaF32,
+    dnaU32,
+    dnaBindGroup,
+    dna: null,
+    liveTex: null,
     meta: null,
     texView: null,
     bindGroup: null,
@@ -380,11 +402,91 @@ async function ensureTextureLoaded(device, meta) {
   return tex;
 }
 
-async function assignNextCrystal(device, hiresPipe, slot) {
-  if (slot.loading || state.atlas.length === 0) return;
+function releaseSlotLiveTex(slot) {
+  if (slot.liveTex) {
+    try { slot.liveTex.texture?.destroy?.(); } catch (_) {}
+    slot.liveTex = null;
+  }
+}
+
+function assignDnaCrystal(slot, forcedKind = null) {
+  releaseSlotLiveTex(slot);
+  let kind = forcedKind;
+  if (kind === null) {
+    const usedKinds = new Set();
+    for (const s of state.slots) {
+      if (s !== slot && s.kind === 'dna' && s.dna) usedKinds.add(s.dna.habit.kind);
+    }
+    const candidates = HABITS.filter((h) => !usedKinds.has(h.kind));
+    const pool = candidates.length > 0 ? candidates : HABITS;
+    kind = pool[Math.floor(Math.random() * pool.length)].kind;
+  }
+  const dna = generateCrystalDna(randomCrystalSeed(), kind);
+  const isThick3D = kind === 1 || kind === 2 || kind === 3 || kind === 7 || kind === 9;
+  slot.kind = 'dna';
+  slot.dna = dna;
+  slot.texView = null;
+  slot.bindGroup = null;
+  slot.bindGroupTexId = null;
+  slot.meta = {
+    id: `dna_${dna.seedHex}`,
+    code: dna.habit.code,
+    name: `${dna.habit.name} #${dna.seedHex.slice(0, 4)}`,
+    max_half_z: isThick3D ? 0.55 : 0.14,
+    cells: 0,
+    isDna: true,
+  };
+  if (slot.isHero) {
+    const hm = document.getElementById('hero-meta');
+    if (hm) hm.textContent = `${slot.meta.code} · ${slot.meta.name} · 3D DNA`;
+  }
+  state.dirty = true;
+}
+
+function assignLiveReiterCrystal(hiresPipe, slot, reiterObj) {
+  releaseSlotLiveTex(slot);
+  slot.kind = 'reiter';
+  slot.dna = null;
+  slot.liveTex = reiterObj;
+  slot.meta = reiterObj;
+  slot.texView = reiterObj.view;
+  if (state.backdropTarget) {
+    slot.bindGroup = hiresPipe.makeBindGroupWithBuffer(slot.uniformBuffer, reiterObj.view, state.backdropTarget.view);
+    slot.bindGroupTexId = reiterObj.id;
+  } else {
+    slot.bindGroup = null;
+    slot.bindGroupTexId = null;
+  }
+  if (slot.isHero) {
+    const hm = document.getElementById('hero-meta');
+    if (hm) hm.textContent = `${reiterObj.code} · ${reiterObj.name} · Live GPU`;
+  }
+  state.dirty = true;
+}
+
+async function assignNextCrystal(device, hiresPipe, slot, preferredKind = null) {
+  if (slot.loading) return;
+  if (preferredKind === 'dna') {
+    assignDnaCrystal(slot);
+    return;
+  }
+  if (preferredKind === null) {
+    if (state.reiterQueue.length > 0 && Math.random() < 0.30) {
+      assignLiveReiterCrystal(hiresPipe, slot, state.reiterQueue.shift());
+      return;
+    }
+    if (Math.random() < 0.35 || state.atlas.length === 0) {
+      assignDnaCrystal(slot);
+      return;
+    }
+  }
+  if (state.atlas.length === 0) return;
   const meta = nextAtlasMeta(slot);
   if (!meta) return;
   // Reserve meta immediately so simultaneous startup fetches never pick the same family!
+  releaseSlotLiveTex(slot);
+  slot.kind = 'hires';
+  slot.dna = null;
   slot.meta = meta;
   slot.loading = true;
   try {
@@ -626,6 +728,17 @@ function stopActiveRenderer() {
     const h = state.labHandle;
     state.labHandle = null;
     try { h.destroy(); } catch (_) {}
+  }
+  if (state.reiterGrower) {
+    state.reiterGrower.destroy();
+    state.reiterGrower = null;
+  }
+  for (const r of state.reiterQueue) {
+    try { r.texture?.destroy?.(); } catch (_) {}
+  }
+  state.reiterQueue = [];
+  for (const s of state.slots) {
+    releaseSlotLiveTex(s);
   }
   if (state.gpuDevice) {
     const d = state.gpuDevice;
@@ -1154,9 +1267,11 @@ async function startWebGPU3D(canvas, myGen) {
   });
 
   const sceneFormat = 'rgba16float';
-  const [backdropMod, hiresMod, postMod, manifest] = await Promise.all([
+  const [backdropMod, crystalMod, hiresMod, reiterMod, postMod, manifest] = await Promise.all([
     loadShaderModule(device, './shaders/backdrop_wool.wgsl'),
+    loadShaderModule(device, './shaders/crystal_raytrace.wgsl'),
     loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl'),
+    loadShaderModule(device, './shaders/sim_reiter.wgsl'),
     loadShaderModule(device, './shaders/post_hdr.wgsl'),
     manifestPromise,
   ]);
@@ -1165,30 +1280,35 @@ async function startWebGPU3D(canvas, myGen) {
   const backdrop = createBackdropPipeline(device, sceneFormat, backdropMod);
   const blit = createBlitPipeline(device, sceneFormat);
   const neonBackdrop = createNeonBackdropPipeline(device, sceneFormat);
+  const crystal = createCrystalPipeline(device, sceneFormat, crystalMod);
   const hires = createHiResPipeline(device, sceneFormat, hiresMod);
   const post = createPostPipeline(device, sceneFormat, format, postMod);
 
+  state.reiterGrower = new ReiterGrower(device, reiterMod, 256);
+  state.reiterGrower.beginJob();
+
   // Create 7 true 3D crystal slots: 6 evenly staggered background companions + 1 giant hero (drawn last)
   state.slots = [
-    makeSlot(false, 0, device, hires),
-    makeSlot(false, 1, device, hires),
-    makeSlot(false, 2, device, hires),
-    makeSlot(false, 3, device, hires),
-    makeSlot(false, 4, device, hires),
-    makeSlot(false, 5, device, hires),
-    makeSlot(true, 6, device, hires),
+    makeSlot(false, 0, device, hires, crystal),
+    makeSlot(false, 1, device, hires, crystal),
+    makeSlot(false, 2, device, hires, crystal),
+    makeSlot(false, 3, device, hires, crystal),
+    makeSlot(false, 4, device, hires, crystal),
+    makeSlot(false, 5, device, hires, crystal),
+    makeSlot(true, 6, device, hires, crystal),
   ];
 
-  // Populate all 7 slots evenly across the screen from the shuffled 100-plate atlas
+  // Populate all 7 slots: mix 11-morphology 3D DNA crystals immediately alongside the 100-plate atlas.
   if (manifest && Array.isArray(manifest.hires)) {
     state.atlas = shuffle(manifest.hires.slice());
-    const aspect = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight);
-    const totalBg = state.slots.length - 1;
-    for (let i = 0; i < state.slots.length; i++) {
-      const slot = state.slots[i];
-      resetSlotPose(slot, aspect, true, i, totalBg);
-      assignNextCrystal(device, hires, slot);
-    }
+  }
+  const aspectInit = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight);
+  const totalBg = state.slots.length - 1;
+  for (let i = 0; i < state.slots.length; i++) {
+    const slot = state.slots[i];
+    resetSlotPose(slot, aspectInit, true, i, totalBg);
+    const startAsDna = i === 1 || i === 3 || i === 5 || state.atlas.length === 0;
+    assignNextCrystal(device, hires, slot, startAsDna ? 'dna' : 'hires');
   }
 
   let backdropTarget = null;
@@ -1261,7 +1381,7 @@ async function startWebGPU3D(canvas, myGen) {
       renderedBgKey = '';
       state.dirty = true;
       for (const slot of state.slots) {
-        if (slot.texView && slot.meta) {
+        if ((slot.kind === 'hires' || slot.kind === 'reiter') && slot.texView && slot.meta) {
           slot.bindGroup = hires.makeBindGroupWithBuffer(slot.uniformBuffer, slot.texView, backdropTarget.view);
           slot.bindGroupTexId = slot.meta.id;
         }
@@ -1465,6 +1585,11 @@ async function startWebGPU3D(canvas, myGen) {
 
     if (!state.paused) {
       state.elapsed += dt;
+      // Grow the next unique live Reiter crystal entirely on the GPU while queue has room.
+      if (state.reiterGrower && state.reiterQueue.length < 4) {
+        const grown = state.reiterGrower.tick(20);
+        if (grown) state.reiterQueue.push(grown);
+      }
       // Gentle pairwise separation between background flakes so cross-winds don't clump them
       for (let i = 0; i < state.slots.length; i++) {
         const a = state.slots[i];
@@ -1550,10 +1675,14 @@ async function startWebGPU3D(canvas, myGen) {
     // Prepare each snowflake slot's own uniform buffer (avoids multi-draw overwrite race)
     const drawList = [];
     for (const slot of state.slots) {
-      if (!slot.bindGroup || !slot.meta || slot.bindGroupTexId !== slot.meta.id) continue;
+      const isDna = slot.kind === 'dna';
+      if (isDna) {
+        if (!slot.dna || !slot.meta) continue;
+      } else if (!slot.bindGroup || !slot.meta || slot.bindGroupTexId !== slot.meta.id) {
+        continue;
+      }
       const cx = slot.x + Math.sin(t * slot.swayFreq + slot.phase) * slot.swayAmp;
       const cy = slot.y + Math.cos(t * slot.swayFreq * 0.63 + slot.phase * 1.7) * (slot.swayAmp * 0.22);
-      const radNdc = projectedRadius(slot.scale) * 1.12;
 
       // Compute tight oriented pixel scissor rect (saves 4x-8x overdraw on edge-on crystals).
       const [hxNdc, hyNdc] = projectedHalfExtents(slot.quat, slot.scale, slot.meta.max_half_z);
@@ -1567,30 +1696,64 @@ async function startWebGPU3D(canvas, myGen) {
       const sy1 = Math.min(h, Math.ceil((vCenter + halfH) * h));
       if (sx1 <= sx0 || sy1 <= sy0) continue;
 
-      const f32 = slot.f32;
-      const u32 = slot.u32;
-      f32[0] = w;
-      f32[1] = h;
-      f32[2] = phase;
-      u32[3] = state.studioMode;
-      u32[4] = slot.isHero ? state.ssaaSamples : 1;
-      f32[5] = slot.scale;
-      f32[6] = slot.meta.max_half_z;
-      f32[7] = slot.depthFade;
-      f32[8] = slot.quat[0];
-      f32[9] = slot.quat[1];
-      f32[10] = slot.quat[2];
-      f32[11] = slot.quat[3];
-      f32[12] = lx;
-      f32[13] = ly;
-      f32[14] = lz;
-      f32[15] = state.bellPulse;
-      f32[16] = cx;
-      f32[17] = cy;
-      f32[18] = 0;
-      f32[19] = 0;
-      device.queue.writeBuffer(slot.uniformBuffer, 0, slot.data);
-      drawList.push({ slot, sx: sx0, sy: sy0, sw: sx1 - sx0, sh: sy1 - sy0 });
+      if (isDna) {
+        const f32 = slot.dnaF32;
+        const u32 = slot.dnaU32;
+        f32[0] = w;
+        f32[1] = h;
+        f32[2] = phase;
+        u32[3] = slot.dna.habit.kind;
+        u32[4] = state.studioMode;
+        u32[5] = slot.isHero ? state.ssaaSamples : 1;
+        f32[6] = slot.scale;
+        f32[7] = 0;
+        f32[8] = slot.quat[0];
+        f32[9] = slot.quat[1];
+        f32[10] = slot.quat[2];
+        f32[11] = slot.quat[3];
+        f32[12] = lx;
+        f32[13] = ly;
+        f32[14] = lz;
+        f32[15] = state.bellPulse;
+        f32[16] = slot.dna.dna0[0];
+        f32[17] = slot.dna.dna0[1];
+        f32[18] = slot.dna.dna0[2];
+        f32[19] = slot.dna.dna0[3];
+        f32[20] = slot.dna.dna1[0];
+        f32[21] = slot.dna.dna1[1];
+        f32[22] = slot.dna.dna1[2];
+        f32[23] = slot.dna.dna1[3];
+        f32[24] = cx;
+        f32[25] = cy;
+        f32[26] = slot.depthFade;
+        f32[27] = 0;
+        device.queue.writeBuffer(slot.dnaUniformBuffer, 0, slot.dnaData);
+      } else {
+        const f32 = slot.f32;
+        const u32 = slot.u32;
+        f32[0] = w;
+        f32[1] = h;
+        f32[2] = phase;
+        u32[3] = state.studioMode;
+        u32[4] = slot.isHero ? state.ssaaSamples : 1;
+        f32[5] = slot.scale;
+        f32[6] = slot.meta.max_half_z;
+        f32[7] = slot.depthFade;
+        f32[8] = slot.quat[0];
+        f32[9] = slot.quat[1];
+        f32[10] = slot.quat[2];
+        f32[11] = slot.quat[3];
+        f32[12] = lx;
+        f32[13] = ly;
+        f32[14] = lz;
+        f32[15] = state.bellPulse;
+        f32[16] = cx;
+        f32[17] = cy;
+        f32[18] = 0;
+        f32[19] = 0;
+        device.queue.writeBuffer(slot.uniformBuffer, 0, slot.data);
+      }
+      drawList.push({ slot, isDna, sx: sx0, sy: sy0, sw: sx1 - sx0, sh: sy1 - sy0 });
     }
 
     const encoder = device.createCommandEncoder();
@@ -1624,10 +1787,15 @@ async function startWebGPU3D(canvas, myGen) {
     scenePass.setPipeline(blit.pipeline);
     scenePass.setBindGroup(0, blitBindGroup);
     scenePass.draw(3);
-    scenePass.setPipeline(hires.pipeline);
+    let curPipe = null;
     for (const d of drawList) {
+      const nextPipe = d.isDna ? crystal.pipeline : hires.pipeline;
+      if (curPipe !== nextPipe) {
+        scenePass.setPipeline(nextPipe);
+        curPipe = nextPipe;
+      }
       scenePass.setScissorRect(d.sx, d.sy, d.sw, d.sh);
-      scenePass.setBindGroup(0, d.slot.bindGroup);
+      scenePass.setBindGroup(0, d.isDna ? d.slot.dnaBindGroup : d.slot.bindGroup);
       scenePass.draw(3);
     }
     scenePass.end();

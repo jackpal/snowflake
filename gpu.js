@@ -40,7 +40,7 @@ export async function initWebGPU(canvas) {
   return { adapter, device, context, format, hdrMode };
 }
 
-export const SHADER_VERSION = '20';
+export const SHADER_VERSION = '21';
 
 export async function loadShaderModule(device, url) {
   const sep = url.includes('?') ? '&' : '?';
@@ -426,7 +426,7 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
 
 export function createCrystalPipeline(device, sceneFormat, module) {
   const uniformBuffer = device.createBuffer({
-    size: 96,
+    size: 112,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
 
@@ -448,12 +448,15 @@ export function createCrystalPipeline(device, sceneFormat, module) {
     primitive: { topology: 'triangle-list' },
   });
 
-  const bindGroup = device.createBindGroup({
-    layout: pipeline.getBindGroupLayout(0),
-    entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
-  });
+  function makeBindGroupWithBuffer(buffer) {
+    return device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer } }],
+    });
+  }
 
-  return { pipeline, bindGroup, uniformBuffer };
+  const bindGroup = makeBindGroupWithBuffer(uniformBuffer);
+  return { pipeline, bindGroup, uniformBuffer, makeBindGroupWithBuffer };
 }
 
 export function createVolumePipeline(device, sceneFormat, module) {

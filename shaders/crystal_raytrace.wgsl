@@ -16,6 +16,9 @@ struct RenderUniforms {
   pad2: f32,
   dna0: vec4<f32>, // (core_radius, arm_thickness, cavity_scale, branch_density)
   dna1: vec4<f32>, // (branch_spread, taper_power, seed_phase, asym_strength)
+  offset_ndc: vec2<f32>,
+  depth_fade: f32,
+  pad3: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: RenderUniforms;
@@ -843,15 +846,17 @@ fn rotate_by_quat(v: vec3<f32>, q: vec4<f32>) -> vec3<f32> {
 }
 
 fn shade_sample(uv: vec2<f32>, aspect: f32) -> vec4<f32> {
-  let ndc = vec2<f32>((uv.x * 2.0 - 1.0) * aspect, (uv.y * 2.0 - 1.0));
-  let cam_pos = vec3<f32>(0.0, 0.0, 2.35 / max(u.crystal_scale, 0.2));
+  let ndc = vec2<f32>((uv.x * 2.0 - 1.0) * aspect, (uv.y * 2.0 - 1.0)) - u.offset_ndc;
+  let cam_pos = vec3<f32>(0.0, 0.0, 2.35 / max(u.crystal_scale, 0.12));
   let ray_dir = normalize(vec3<f32>(ndc * 0.62, -1.0));
 
   let q = normalize(u.rot_quat);
   let ro = rotate_by_quat(cam_pos, q);
   let rd = rotate_by_quat(ray_dir, q);
 
-  return trace_crystal_ray(ro, rd);
+  let res = trace_crystal_ray(ro, rd);
+  let df = select(clamp(u.depth_fade, 0.0, 1.0), 1.0, u.depth_fade <= 0.001);
+  return vec4<f32>(res.rgb * mix(0.62, 1.0, df), res.a * df);
 }
 
 @fragment

@@ -18,7 +18,7 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=20';
+} from './gpu.js?v=21';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 
@@ -559,7 +559,7 @@ export async function mountLab(canvas, host = null) {
   const neonF32 = new Float32Array(neonData);
   const neonU32 = new Uint32Array(neonData);
 
-  const crystalData = new ArrayBuffer(96);
+  const crystalData = new ArrayBuffer(112);
   const crystalF32 = new Float32Array(crystalData);
   const crystalU32 = new Uint32Array(crystalData);
 
@@ -780,6 +780,10 @@ export async function mountLab(canvas, host = null) {
       crystalF32[21] = state.dna.dna1[1];
       crystalF32[22] = state.dna.dna1[2];
       crystalF32[23] = state.dna.dna1[3];
+      crystalF32[24] = 0; // offset_ndc.x
+      crystalF32[25] = 0; // offset_ndc.y
+      crystalF32[26] = 1.0; // depth_fade
+      crystalF32[27] = 0;
       device.queue.writeBuffer(crystal.uniformBuffer, 0, crystalData);
     }
 

@@ -1,0 +1,131 @@
+// Live WebGPU 1.0 Reiter (2005) Hexagonal Cellular Automaton with Cloud-Flight Stages.
+// Grows unique fernlike dendrites, stellar stars, and sectored plates directly on the GPU
+// and bakes them into an rgba8unorm 256x256 SDF/bevel/cavity/age texture for crystal_hires_raytrace.wgsl.
+// Strict portable WebGPU 1.0 WGSL (zero f16, zero read_write storage textures).
+
+struct ReiterUniforms {
+  grid_size: u32,
+  step_index: u32,
+  total_steps: u32,
+  seed: u32,
+  beta: f32,    // background ambient vapor (0.35..0.72)
+  gamma: f32,   // receptive-cell vapor addition (0.001..0.025)
+  alpha: f32,   // diffusion weight (0.7..1.05)
+  asym: f32,    // subtle symmetry-breaking jitter (0.0..0.06)
+};
+
+@group(0) @binding(0) var<uniform> u: ReiterUniforms;
+@group(0) @binding(1) var<storage, read> s_in: array<f32>;
+@group(0) @binding(2) var<storage, read_write> s_out: array<f32>;
+@group(0) @binding(3) var<storage, read_write> age_buf: array<f32>;
+
+@group(1) @binding(0) var out_tex: texture_storage_2d<rgba8unorm, write>;
+
+fn cell_idx(x: i32, y: i32, n: i32) -> u32 {
+  return u32(clamp(y, 0, n - 1) * n + clamp(x, 0, n - 1));
+}
+
+fn hash_u32(v: u32) -> f32 {
+  var x = v;
+  x = x ^ (x >> 16u);
+  x = x * 0x7feb352du;
+  x = x ^ (x >> 15u);
+  x = x * 0x846ca68bu;
+  x = x ^ (x >> 16u);
+  return f32(x & 0xffffu) / 65535.0;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_step(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let n = i32(u.grid_size);
+  let x = i32(gid.x);
+  let y = i32(gid.y);
+  if (x >= n || y >= n) { return; }
+
+  let idx = u32(y * n + x);
+  // Keep outer boundary clamped to ambient vapor beta.
+  if (x <= 1 || y <= 1 || x >= n - 2 || y >= n - 2) {
+    s_out[idx] = u.beta;
+    return;
+  }
+
+  let odd = (y & 1) == 1;
+  let ox = select(-1, 0, odd);
+  let n0 = s_in[cell_idx(x - 1, y, n)];
+  let n1 = s_in[cell_idx(x + 1, y, n)];
+  let n2 = s_in[cell_idx(x + ox, y - 1, n)];
+  let n3 = s_in[cell_idx(x + ox + 1, y - 1, n)];
+  let n4 = s_in[cell_idx(x + ox, y + 1, n)];
+  let n5 = s_in[cell_idx(x + ox + 1, y + 1, n)];
+  let c = s_in[idx];
+
+  let is_rec = (c >= 1.0) || (n0 >= 1.0) || (n1 >= 1.0) || (n2 >= 1.0) || (n3 >= 1.0) || (n4 >= 1.0) || (n5 >= 1.0);
+  if (is_rec) {
+    // Receptive cell accumulates vapor from cloud + tiny organic symmetry-breaking jitter.
+    let j = (hash_u32(idx ^ u.seed ^ (u.step_index * 1664525u)) * 2.0 - 1.0) * u.asym;
+    let next_s = c + u.gamma * (1.0 + j);
+    s_out[idx] = next_s;
+    if (next_s >= 1.0 && age_buf[idx] <= 0.0001) {
+      age_buf[idx] = clamp(f32(u.step_index + 1u) / max(1.0, f32(u.total_steps)), 0.01, 1.0);
+    }
+  } else {
+    // Non-receptive cell diffuses vapor strictly across its 6 hexagonal neighbors.
+    let avg = (n0 + n1 + n2 + n3 + n4 + n5) * (1.0 / 6.0);
+    s_out[idx] = max(0.0, c + u.alpha * 0.5 * (avg - c));
+  }
+}
+
+// Bake final 256x256 crystal into the 4-channel RGBA8 format expected by crystal_hires_raytrace.wgsl:
+//   R = signed distance (0.5 = edge, >0.5 = inside)
+//   G = beveled 3D prism half-thickness + terrace rings
+//   B = internal air-cavity / thin-film iridescence mask
+//   A = normalized growth timestamp (0..1)
+@compute @workgroup_size(8, 8, 1)
+fn cs_bake_hd(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let n = i32(u.grid_size);
+  let x = i32(gid.x);
+  let y = i32(gid.y);
+  if (x >= n || y >= n) { return; }
+
+  let idx = u32(y * n + x);
+  let frozen = s_in[idx] >= 1.0;
+  let age = age_buf[idx];
+
+  // Local 13x13 chamfer search (radius 6 px) for smooth signed distance without CPU readback.
+  var min_d2 = 49.0;
+  var edge_age_diff = 0.0;
+  for (var dy: i32 = -6; dy <= 6; dy = dy + 1) {
+    let sy = clamp(y + dy, 0, n - 1);
+    for (var dx: i32 = -6; dx <= 6; dx = dx + 1) {
+      let sx = clamp(x + dx, 0, n - 1);
+      let s_idx = u32(sy * n + sx);
+      let s_frz = s_in[s_idx] >= 1.0;
+      if (s_frz != frozen) {
+        // Aspect-correct hexagonal row spacing (odd rows shifted +0.5, y step sqrt(3)/2)
+        let fx = f32(dx) + select(0.0, 0.5, (sy & 1) == 1) - select(0.0, 0.5, (y & 1) == 1);
+        let fy = f32(dy) * 0.8660254;
+        let d2 = fx * fx + fy * fy;
+        if (d2 < min_d2) { min_d2 = d2; }
+      }
+      if (frozen && s_frz && abs(dx) <= 1 && abs(dy) <= 1) {
+        edge_age_diff = max(edge_age_diff, abs(age - age_buf[s_idx]));
+      }
+    }
+  }
+
+  let dist_px = sqrt(min_d2);
+  let signed_px = select(-dist_px, dist_px, frozen);
+  // Map [-7, +7] px into [0, 1] with 0.5 at the ice boundary.
+  let r_sdf = clamp(0.5 + signed_px / 14.0, 0.0, 1.0);
+
+  // Smooth beveled thickness + subtle growth-stage terrace rings for 3D sculptural relief.
+  let bevel = smoothstep(0.0, 3.8, signed_px);
+  let core_taper = 1.0 - 0.36 * clamp(length(vec2<f32>(f32(x - n / 2), f32(y - n / 2))) / f32(n / 2), 0.0, 1.0);
+  let terrace = 0.90 + 0.10 * sin(age * 37.699);
+  let g_thick = select(0.0, clamp(bevel * core_taper * terrace, 0.10, 1.0), frozen);
+
+  // Thin-film iridescence along growth seams and concave pockets.
+  let b_cav = select(0.0, clamp(edge_age_diff * 5.2 + (1.0 - bevel) * 0.32, 0.0, 1.0), frozen);
+
+  textureStore(out_tex, vec2<i32>(x, y), vec4<f32>(r_sdf, g_thick, b_cav, select(0.0, age, frozen)));
+}
