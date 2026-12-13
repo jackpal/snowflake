@@ -19,7 +19,7 @@ import {
   createPostPipeline,
 } from './gpu.js?v=19';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
-import { BellsPlayer } from './core/bells_synth.js?v=33';
+import { BellsPlayer } from './core/bells_synth.js?v=34';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.
@@ -158,6 +158,9 @@ function makeSlot(isHero, idx, device, hiresPipe) {
     depthFade: isHero ? 1.0 : 0.50,
     fallSpeed: isHero ? 0.022 : 0.015,
     vx: 0,
+    flingVx: 0,
+    flingVy: 0,
+    flingSpin: 0,
     swayAmp: isHero ? 0.08 : 0.05,
     swayFreq: 0.12,
     phase: Math.random() * Math.PI * 2,
@@ -244,6 +247,9 @@ function resetSlotPose(slot, aspect, initial = false, staggerIdx = 0, totalBg = 
     }
   }
   slot.phase = Math.random() * Math.PI * 2;
+  slot.flingVx = 0;
+  slot.flingVy = 0;
+  slot.flingSpin = 0;
   slot.spinAxis = randomSpinAxis();
   slot.quat = randomQuat();
 }
@@ -467,6 +473,9 @@ function bindUI() {
 
   window.addEventListener('pointermove', bumpIdleChrome);
   window.addEventListener('pointerdown', bumpIdleChrome);
+  // Reusable grab-and-fling state shared by both 3D and 2D modes.
+  state.grab = null;
+  state.flakes2D = [];
   window.addEventListener('keydown', (e) => {
     if (e.key === 'm' || e.key === 'M') document.getElementById('btn-studio').click();
     else if (e.key === 'u' || e.key === 'U') document.getElementById('btn-music').click();
@@ -621,6 +630,7 @@ function startFallback2D(canvas, reason, myGen) {
 
   // Procedural 6-fold 2D snowflakes: 14 small/medium + 3 large companions + 1 giant screen-filling hero.
   const flakes = [];
+  state.flakes2D = flakes;
   const makeFlake = (init = false, tier = 'bg') => {
     const isHero = tier === 'hero';
     const isLarge = tier === 'large';
@@ -638,6 +648,9 @@ function startFallback2D(canvas, reason, myGen) {
       depth,
       fallSpeed: isHero ? (0.008 + Math.random() * 0.005) : (isLarge ? (0.011 + Math.random() * 0.008) : (0.012 + depth * 0.026)),
       vx: isHero ? ((Math.random() * 2 - 1) * 0.005) : ((Math.random() * 2 - 1) * 0.012),
+      flingVx: 0,
+      flingVy: 0,
+      flingSpin: 0,
       swayAmp: isHero ? (0.008 + Math.random() * 0.009) : (0.012 + Math.random() * 0.024),
       swayFreq: isHero ? (0.08 + Math.random() * 0.06) : (0.18 + Math.random() * 0.22),
       phase: Math.random() * Math.PI * 2,
@@ -723,6 +736,73 @@ function startFallback2D(canvas, reason, myGen) {
     ctx.restore();
   }
 
+  // Grab & fling interaction for 2D snowflakes (mouse and touch)
+  c2d.style.touchAction = 'none';
+  c2d.style.cursor = 'grab';
+  const to2D = (e) => {
+    const r = c2d.getBoundingClientRect();
+    return {
+      x: (e.clientX - r.left) / Math.max(1, r.width),
+      y: (e.clientY - r.top) / Math.max(1, r.height),
+      w: r.width,
+      h: r.height,
+    };
+  };
+  c2d.addEventListener('pointerdown', (e) => {
+    if (myGen !== state.renderGen) return;
+    const p = to2D(e);
+    const scaleFactor = Math.min(p.w, p.h) / 760;
+    for (let i = flakes.length - 1; i >= 0; i--) {
+      const f = flakes[i];
+      const rad = f.size * (f.isHero ? Math.max(0.45, Math.min(1.45, scaleFactor * 0.92)) : Math.min(1.25, scaleFactor * 0.95 + 0.32)) * 0.85;
+      const dist = Math.hypot((p.x - f.x) * p.w, (p.y - f.y) * p.h);
+      if (dist <= rad) {
+        c2d.setPointerCapture?.(e.pointerId);
+        c2d.style.cursor = 'grabbing';
+        state.grab = { mode: '2d', item: f, pointerId: e.pointerId, offX: f.x - p.x, offY: f.y - p.y, lx: p.x, ly: p.y, lt: performance.now(), vx: 0, vy: 0 };
+        f.flingVx = 0;
+        f.flingVy = 0;
+        const sizeNorm = f.isHero ? 1.0 : (f.tier === 'large' ? 0.65 : 0.25);
+        state.bells?.playGlassTing(sizeNorm, 0.55, (f.x - 0.5) * 1.4);
+        state.dirty = true;
+        break;
+      }
+    }
+  });
+  c2d.addEventListener('pointermove', (e) => {
+    const g = state.grab;
+    if (!g || g.mode !== '2d' || g.pointerId !== e.pointerId || myGen !== state.renderGen) return;
+    const p = to2D(e);
+    const now = performance.now();
+    const dt = Math.max(0.008, (now - g.lt) * 0.001);
+    const ivx = Math.max(-2.6, Math.min(2.6, (p.x - g.lx) / dt));
+    const ivy = Math.max(-2.6, Math.min(2.6, (p.y - g.ly) / dt));
+    g.vx = g.vx * 0.55 + ivx * 0.45;
+    g.vy = g.vy * 0.55 + ivy * 0.45;
+    g.lx = p.x; g.ly = p.y; g.lt = now;
+    g.item.x = p.x + g.offX;
+    g.item.y = p.y + g.offY;
+    g.item.angle += ivx * 0.012;
+    state.dirty = true;
+  });
+  const endGrab2D = (e) => {
+    const g = state.grab;
+    if (!g || g.mode !== '2d' || g.pointerId !== e.pointerId) return;
+    g.item.flingVx = g.vx;
+    g.item.flingVy = g.vy;
+    g.item.flingSpin = Math.max(-3.5, Math.min(3.5, g.vx * 2.1));
+    const speed = Math.hypot(g.vx, g.vy);
+    if (speed > 0.28) {
+      const sizeNorm = g.item.isHero ? 1.0 : (g.item.tier === 'large' ? 0.65 : 0.25);
+      state.bells?.playGlassTing(sizeNorm, Math.min(1.0, 0.45 + speed * 0.28), (g.item.x - 0.5) * 1.4);
+    }
+    state.grab = null;
+    c2d.style.cursor = 'grab';
+    state.dirty = true;
+  };
+  c2d.addEventListener('pointerup', endGrab2D);
+  c2d.addEventListener('pointercancel', endGrab2D);
+
   let last = performance.now();
   let lastDraw = 0;
   let elapsed = 0;
@@ -797,14 +877,19 @@ function startFallback2D(canvas, reason, myGen) {
       ctx.fill();
     }
 
-    // Drifting 2D snowflakes
+    // Drifting 2D snowflakes (with air-drag fling momentum)
     for (const f of flakes) {
-      if (!state.paused) {
-        f.y += f.fallSpeed * dt;
-        f.x += (f.vx + Math.sin(elapsed * f.swayFreq + f.phase) * f.swayAmp) * dt;
-        f.angle += f.spin * dt;
-        if (f.x < -0.1) f.x = 1.1;
-        else if (f.x > 1.1) f.x = -0.1;
+      const grabbed = state.grab && state.grab.mode === '2d' && state.grab.item === f;
+      if (!state.paused && !grabbed) {
+        const drag = Math.exp(-dt * 1.35);
+        f.y += (f.fallSpeed + f.flingVy) * dt;
+        f.x += (f.vx + f.flingVx + Math.sin(elapsed * f.swayFreq + f.phase) * f.swayAmp) * dt;
+        f.angle += (f.spin + f.flingSpin) * dt;
+        f.flingVx *= drag;
+        f.flingVy *= drag;
+        f.flingSpin *= drag;
+        if (f.x < -0.15) f.x = 1.15;
+        else if (f.x > 1.15) f.x = -0.15;
         if (f.y > 1.0 + f.yMargin) Object.assign(f, makeFlake(false, f.tier));
       }
       drawFlake(f, w, h, state.bellPulse);
@@ -948,6 +1033,87 @@ async function startWebGPU3D(canvas, myGen) {
     }
   }
 
+  // Grab & fling interaction for 3D snowflakes (mouse and touch)
+  canvas.style.touchAction = 'none';
+  canvas.style.cursor = 'grab';
+  const toNdc = (e) => {
+    const r = canvas.getBoundingClientRect();
+    const aspect = Math.max(1, r.width) / Math.max(1, r.height);
+    const nx = ((e.clientX - r.left) / Math.max(1, r.width) * 2 - 1) * aspect;
+    const ny = 1 - (e.clientY - r.top) / Math.max(1, r.height) * 2;
+    return { x: nx, y: ny };
+  };
+  canvas.addEventListener('pointerdown', (e) => {
+    if (myGen !== state.renderGen) return;
+    const p = toNdc(e);
+    // Test front-to-back so clicking the giant hero grabs it first
+    for (let i = state.slots.length - 1; i >= 0; i--) {
+      const slot = state.slots[i];
+      if (!slot.meta) continue;
+      const cx = slot.x + Math.sin(state.elapsed * slot.swayFreq + slot.phase) * slot.swayAmp;
+      const cy = slot.y + Math.cos(state.elapsed * slot.swayFreq * 0.63 + slot.phase * 1.7) * (slot.swayAmp * 0.22);
+      const rad = projectedRadius(slot.scale) * 0.88;
+      if (Math.hypot(p.x - cx, p.y - cy) <= rad) {
+        canvas.setPointerCapture?.(e.pointerId);
+        canvas.style.cursor = 'grabbing';
+        state.grab = {
+          mode: '3d',
+          item: slot,
+          pointerId: e.pointerId,
+          offX: slot.x - p.x,
+          offY: slot.y - p.y,
+          lx: p.x,
+          ly: p.y,
+          lt: performance.now(),
+          vx: 0,
+          vy: 0,
+        };
+        slot.flingVx = 0;
+        slot.flingVy = 0;
+        slot.flingSpin = 0;
+        const sizeNorm = slot.isHero ? 1.0 : Math.min(0.8, Math.max(0.15, (slot.scale - 0.45) / 0.5));
+        state.bells?.playGlassTing(sizeNorm, 0.62, Math.max(-0.75, Math.min(0.75, slot.x * 0.55)));
+        state.dirty = true;
+        break;
+      }
+    }
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    const g = state.grab;
+    if (!g || g.mode !== '3d' || g.pointerId !== e.pointerId || myGen !== state.renderGen) return;
+    const p = toNdc(e);
+    const now = performance.now();
+    const dt = Math.max(0.008, (now - g.lt) * 0.001);
+    const ivx = Math.max(-4.5, Math.min(4.5, (p.x - g.lx) / dt));
+    const ivy = Math.max(-4.5, Math.min(4.5, (p.y - g.ly) / dt));
+    g.vx = g.vx * 0.55 + ivx * 0.45;
+    g.vy = g.vy * 0.55 + ivy * 0.45;
+    g.lx = p.x; g.ly = p.y; g.lt = now;
+    g.item.x = p.x + g.offX;
+    g.item.y = p.y + g.offY;
+    // Slight interactive tilt spin as you drag the crystal through air
+    const dqDrag = quatFromAxisAngle([0, 0, 1], ivx * 0.015);
+    g.item.quat = quatNormalize(quatMul(dqDrag, g.item.quat));
+    state.dirty = true;
+  });
+  const endGrab3D = (e) => {
+    const g = state.grab;
+    if (!g || g.mode !== '3d' || g.pointerId !== e.pointerId) return;
+    g.item.flingVx = g.vx;
+    g.item.flingVy = g.vy;
+    g.item.flingSpin = Math.max(-4.0, Math.min(4.0, g.vx * 1.4));
+    const speed = Math.hypot(g.vx, g.vy);
+    if (speed > 0.35) {
+      const sizeNorm = g.item.isHero ? 1.0 : Math.min(0.8, Math.max(0.15, (g.item.scale - 0.45) / 0.5));
+      state.bells?.playGlassTing(sizeNorm, Math.min(1.0, 0.48 + speed * 0.22), Math.max(-0.75, Math.min(0.75, g.item.x * 0.55)));
+    }
+    state.grab = null;
+    canvas.style.cursor = 'grab';
+    state.dirty = true;
+  };
+  canvas.addEventListener('pointerup', endGrab3D);
+  canvas.addEventListener('pointercancel', endGrab3D);
+
   let lastDraw = 0;
   function frame(now) {
     if (myGen !== state.renderGen) return;
@@ -999,20 +1165,29 @@ async function startWebGPU3D(canvas, myGen) {
       }
 
       for (const slot of state.slots) {
-        slot.x += slot.vx * dt;
-        slot.y -= slot.fallSpeed * dt;
-        const dqTumble = quatFromAxisAngle(slot.spinAxis, slot.spinSpeed * dt);
-        const dqSym = quatFromAxisAngle([0, 0, 1], slot.cSpinSpeed * dt);
-        // Right-multiply world tumble, left-multiply local c-axis symmetry spin ([0, 0, 1])
-        slot.quat = quatNormalize(quatMul(dqSym, quatMul(slot.quat, dqTumble)));
-        const visR = projectedRadius(slot.scale);
-        const sideLimit = aspect + visR * 0.98;
-        if (slot.x > sideLimit) slot.x = -sideLimit;
-        else if (slot.x < -sideLimit) slot.x = sideLimit;
-        const bottomLimit = -(1.0 + visR * 0.96);
-        if (slot.y < bottomLimit) {
-          resetSlotPose(slot, aspect, false);
-          assignNextCrystal(device, hires, slot);
+        const grabbed = state.grab && state.grab.mode === '3d' && state.grab.item === slot;
+        const dqTumble = quatFromAxisAngle(slot.spinAxis, (slot.spinSpeed + slot.flingSpin * 0.35) * dt);
+        const dqSym = quatFromAxisAngle([0, 0, 1], (slot.cSpinSpeed + slot.flingSpin) * dt);
+        if (!grabbed) {
+          const drag = Math.exp(-dt * 1.25);
+          slot.x += (slot.vx + slot.flingVx) * dt;
+          slot.y += (-slot.fallSpeed + slot.flingVy) * dt;
+          slot.flingVx *= drag;
+          slot.flingVy *= drag;
+          slot.flingSpin *= drag;
+          // Right-multiply world tumble, left-multiply local c-axis symmetry spin ([0, 0, 1])
+          slot.quat = quatNormalize(quatMul(dqSym, quatMul(slot.quat, dqTumble)));
+          const visR = projectedRadius(slot.scale);
+          const sideLimit = aspect + visR * 0.98;
+          if (slot.x > sideLimit) slot.x = -sideLimit;
+          else if (slot.x < -sideLimit) slot.x = sideLimit;
+          const bottomLimit = -(1.0 + visR * 0.96);
+          if (slot.y < bottomLimit) {
+            resetSlotPose(slot, aspect, false);
+            assignNextCrystal(device, hires, slot);
+          } else if (slot.y > 1.0 + visR * 1.2 && slot.flingVy < 0.05) {
+            slot.flingVy = Math.min(slot.flingVy, -0.02);
+          }
         }
       }
     }

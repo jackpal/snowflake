@@ -454,4 +454,42 @@ export class BellsPlayer {
   currentTitle() {
     return this.playing ? this._currentCarol().title : '';
   }
+
+  // Delicate crystalline glass "ting" for grabbing/flinging snowflakes (works even when music is off).
+  playGlassTing(sizeNorm = 0.5, intensity = 0.65, panPos = 0.0) {
+    try {
+      this._ensureAudio();
+      if (this.ctx.state === 'suspended') this.ctx.resume();
+      const ctx = this.ctx;
+      const now = ctx.currentTime;
+      // Larger crystals ring lower & longer; tiny flakes ping higher & crisper.
+      const baseFreq = 1380 + (1.0 - Math.max(0, Math.min(1, sizeNorm))) * 2450 + (Math.random() - 0.5) * 140;
+      const baseDecay = 0.42 + Math.max(0, Math.min(1, sizeNorm)) * 0.58;
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = Math.max(-0.75, Math.min(0.75, panPos));
+      pan.connect(this.master);
+
+      const partials = [
+        [1.0, 0.22, baseDecay],
+        [2.756, 0.11, baseDecay * 0.52],
+        [5.404, 0.045, baseDecay * 0.24],
+      ];
+      for (const [ratio, amp, dec] of partials) {
+        const f = baseFreq * ratio;
+        if (f > 13500) continue;
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, now);
+        const g = ctx.createGain();
+        const peak = amp * Math.max(0.15, Math.min(1.0, intensity));
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(peak, now + 0.0018);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + dec);
+        osc.connect(g);
+        g.connect(pan);
+        osc.start(now);
+        osc.stop(now + dec + 0.03);
+      }
+    } catch (_) {}
+  }
 }
