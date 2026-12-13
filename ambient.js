@@ -19,7 +19,7 @@ import {
   createPostPipeline,
 } from './gpu.js?v=20';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
-import { BellsPlayer } from './core/bells_synth.js?v=34';
+import { BellsPlayer } from './core/bells_synth.js?v=35';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.
@@ -897,7 +897,13 @@ function startFallback2D(canvas, reason, myGen) {
         f.flingVx = 0;
         f.flingVy = 0;
         const sizeNorm = f.isHero ? 1.0 : (f.tier === 'large' ? 0.65 : 0.25);
-        state.bells?.playGlassTing(sizeNorm, 0.55, (f.x - 0.5) * 1.4);
+        const panPos = (f.x - 0.5) * 1.4;
+        if (!state.bells?.playing || state.bells?.paused) {
+          state.bells?.playNextMelodyTing(0.75, panPos);
+          state.bellPulse = Math.min(1.0, Math.max(state.bellPulse, 0.65));
+        } else {
+          state.bells?.playGlassTing(sizeNorm, 0.55, panPos);
+        }
         state.dirty = true;
       }
     }
@@ -1289,7 +1295,13 @@ async function startWebGPU3D(canvas, myGen) {
         slot.flingVy = 0;
         slot.flingSpin = 0;
         const sizeNorm = slot.isHero ? 1.0 : Math.min(0.8, Math.max(0.15, (slot.scale - 0.45) / 0.5));
-        state.bells?.playGlassTing(sizeNorm, 0.62, Math.max(-0.75, Math.min(0.75, slot.x * 0.55)));
+        const panPos = Math.max(-0.75, Math.min(0.75, slot.x * 0.55));
+        if (!state.bells?.playing || state.bells?.paused) {
+          state.bells?.playNextMelodyTing(0.82, panPos);
+          state.bellPulse = Math.min(1.0, Math.max(state.bellPulse, 0.72));
+        } else {
+          state.bells?.playGlassTing(sizeNorm, 0.62, panPos);
+        }
         state.dirty = true;
       }
     }

@@ -110,6 +110,7 @@ export class BellsPlayer {
     this.melodyIdx = 0;
     this.melodyBeatPos = 0;
     this.bassIdx = 0;
+    this.tapNoteIdx = 0;
     this.melodyNextTime = now + 0.15;
     this.bassNextTime = now + 0.15;
     this.lastAudibleEnd = now + 0.15;
@@ -455,22 +456,46 @@ export class BellsPlayer {
     return this.playing ? this._currentCarol().title : '';
   }
 
+  _ensureTingCtx() {
+    if (!this.tingCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      this.tingCtx = new AC();
+      this.tingMaster = this.tingCtx.createGain();
+      this.tingMaster.gain.value = this.volume;
+      this.tingMaster.connect(this.tingCtx.destination);
+    }
+    if (this.tingCtx.state === 'suspended') this.tingCtx.resume();
+    return { ctx: this.tingCtx, out: this.tingMaster };
+  }
+
   // Delicate crystalline glass "ting" for grabbing/flinging snowflakes (works even when music is off).
-  playGlassTing(sizeNorm = 0.5, intensity = 0.65, panPos = 0.0) {
+  // When `overrideMidi` is passed, rings at that exact melody pitch.
+  playGlassTing(sizeNorm = 0.5, intensity = 0.65, panPos = 0.0, overrideMidi = null) {
     try {
-      this._ensureAudio();
-      if (this.ctx.state === 'suspended') this.ctx.resume();
-      const ctx = this.ctx;
+      // Keep a paused carol AudioContext frozen by routing taps through a separate AudioContext.
+      let ctx, out;
+      if (this.paused) {
+        ({ ctx, out } = this._ensureTingCtx());
+      } else {
+        this._ensureAudio();
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+        ctx = this.ctx;
+        out = this.master;
+      }
       const now = ctx.currentTime;
-      // Larger crystals ring lower & longer; tiny flakes ping higher & crisper.
-      const baseFreq = 1380 + (1.0 - Math.max(0, Math.min(1, sizeNorm))) * 2450 + (Math.random() - 0.5) * 140;
-      const baseDecay = 0.42 + Math.max(0, Math.min(1, sizeNorm)) * 0.58;
+      // Larger crystals ring lower & longer; melody taps use exact carol pitch.
+      const baseFreq = overrideMidi !== null
+        ? midiToFreq(overrideMidi + (overrideMidi < 64 ? 12 : 0))
+        : 1380 + (1.0 - Math.max(0, Math.min(1, sizeNorm))) * 2450 + (Math.random() - 0.5) * 140;
+      const baseDecay = overrideMidi !== null
+        ? 0.92
+        : 0.42 + Math.max(0, Math.min(1, sizeNorm)) * 0.58;
       const pan = ctx.createStereoPanner();
       pan.pan.value = Math.max(-0.75, Math.min(0.75, panPos));
-      pan.connect(this.master);
+      pan.connect(out);
 
       const partials = [
-        [1.0, 0.22, baseDecay],
+        [1.0, overrideMidi !== null ? 0.28 : 0.22, baseDecay],
         [2.756, 0.11, baseDecay * 0.52],
         [5.404, 0.045, baseDecay * 0.24],
       ];
@@ -491,5 +516,24 @@ export class BellsPlayer {
         osc.stop(now + dec + 0.03);
       }
     } catch (_) {}
+  }
+
+  // Step through the current carol's melody one crystalline note per tap when music is off/paused.
+  playNextMelodyTing(intensity = 0.78, panPos = 0.0) {
+    const carol = this._currentCarol();
+    if (!carol?.melody?.length) {
+      this.playGlassTing(0.5, intensity, panPos);
+      return;
+    }
+    const len = carol.melody.length;
+    if (typeof this.tapNoteIdx !== 'number') this.tapNoteIdx = 0;
+    let midi = null;
+    for (let tries = 0; tries < len; tries++) {
+      const [note] = carol.melody[this.tapNoteIdx % len];
+      this.tapNoteIdx = (this.tapNoteIdx + 1) % len;
+      midi = noteToMidi(note);
+      if (midi !== null) break;
+    }
+    this.playGlassTing(0.5, intensity, panPos, midi);
   }
 }
