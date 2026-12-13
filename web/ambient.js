@@ -1,0 +1,724 @@
+/**
+ * Minimal-UI Ambient 3D Snowflake Screensaver (index.html).
+ * - One giant hero crystal slowly drifting downward & rotating in true 3D.
+ * - Four smaller background crystals drifting at staggered depths, speeds & phases.
+ * - When any crystal exits off the bottom, it seamlessly respawns above the top
+ *   with a freshly picked crystal from the shuffled 100-plate physics-grown atlas.
+ * - Uses per-flake scissor rects + per-slot uniform buffers for locked 60 FPS on 5K displays.
+ */
+
+import {
+  initWebGPU,
+  loadShaderModule,
+  createHdrTarget,
+  createBackdropPipeline,
+  createHiResPipeline,
+  uploadHiResTexture,
+  createPostPipeline,
+} from './gpu.js?v=10';
+import { quatFromAxisAngle, quatMul, quatNormalize } from '../core/trackball.js?v=4';
+import { BellsPlayer } from '../core/bells_synth.js?v=27';
+
+const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree'];
+
+const state = {
+  studioMode: 3, // Default: Christmas Tree W-garland bokeh
+  paused: false,
+  uiHidden: false,
+  ssaaSamples: (window.devicePixelRatio || 1) >= 1.5 ? 1 : 4,
+  atlas: [],
+  atlasIdx: 0,
+  texCache: new Map(), // id -> { texture, view }
+  slots: [],
+  elapsed: 0,
+  lastTime: performance.now(),
+  idleTimer: null,
+  wakeLock: null,
+  bellPulse: 0,
+  bells: null,
+};
+
+function randomQuat() {
+  const ax = Math.random() * 2 - 1;
+  const ay = Math.random() * 2 - 1;
+  const az = Math.random() * 2 - 1;
+  const al = Math.hypot(ax, ay, az) || 1;
+  return quatNormalize(quatFromAxisAngle([ax / al, ay / al, az / al], Math.random() * Math.PI * 2));
+}
+
+function randomSpinAxis() {
+  const ax = (Math.random() * 2 - 1) * 0.45;
+  const ay = 0.75 + Math.random() * 0.5;
+  const az = (Math.random() * 2 - 1) * 0.35;
+  const al = Math.hypot(ax, ay, az) || 1;
+  return [ax / al, ay / al, az / al];
+}
+
+function nextAtlasMeta(excludeSlot = null) {
+  if (state.atlas.length === 0) return null;
+  const activeIds = new Set();
+  const activeCodes = new Set();
+  for (const s of state.slots) {
+    if (s === excludeSlot || !s.meta) continue;
+    activeIds.add(s.meta.id);
+    activeCodes.add(s.meta.code);
+  }
+  // Pass 1: pick a crystal whose Nakaya family (code) is NOT currently on screen
+  for (let tries = 0; tries < state.atlas.length; tries++) {
+    const idx = (state.atlasIdx + tries) % state.atlas.length;
+    const cand = state.atlas[idx];
+    if (!activeIds.has(cand.id) && !activeCodes.has(cand.code)) {
+      state.atlasIdx = (idx + 1) % state.atlas.length;
+      return cand;
+    }
+  }
+  // Pass 2 fallback: pick any crystal not currently on screen
+  for (let tries = 0; tries < state.atlas.length; tries++) {
+    const idx = (state.atlasIdx + tries) % state.atlas.length;
+    const cand = state.atlas[idx];
+    if (!activeIds.has(cand.id)) {
+      state.atlasIdx = (idx + 1) % state.atlas.length;
+      return cand;
+    }
+  }
+  const meta = state.atlas[state.atlasIdx % state.atlas.length];
+  state.atlasIdx = (state.atlasIdx + 1) % state.atlas.length;
+  return meta;
+}
+
+function shuffle(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+  }
+  return arr;
+}
+
+function makeSlot(isHero, idx, device, hiresPipe) {
+  const uniformBuffer = device.createBuffer({
+    size: 80,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const data = new ArrayBuffer(80);
+  const f32 = new Float32Array(data);
+  const u32 = new Uint32Array(data);
+
+  const slot = {
+    isHero,
+    idx,
+    uniformBuffer,
+    data,
+    f32,
+    u32,
+    meta: null,
+    bindGroup: null,
+    bindGroupTexId: null,
+    x: 0,
+    y: 0,
+    scale: isHero ? 0.92 : 0.30,
+    depthFade: isHero ? 1.0 : 0.50,
+    fallSpeed: isHero ? 0.022 : 0.015,
+    vx: 0,
+    swayAmp: isHero ? 0.08 : 0.05,
+    swayFreq: 0.12,
+    phase: Math.random() * Math.PI * 2,
+    spinSpeed: isHero ? 0.045 : 0.06,
+    cSpinSpeed: isHero ? 0.08 : 0.12,
+    spinAxis: randomSpinAxis(),
+    quat: randomQuat(),
+    loading: false,
+  };
+  return slot;
+}
+
+// Exact NDC half-size of a crystal matching crystal_hires_raytrace.wgsl camera math:
+// cam_z = 2.35 / scale, ray_dir.xy = ndc * 0.62 => ndc_r = scale / (2.35 * 0.62)
+function projectedRadius(scale) {
+  return (scale / (2.35 * 0.62)) * 1.08;
+}
+
+// Best-candidate (Mitchell/Poisson) X chooser: picks the horizontal spawn position
+// with maximum clearance from all other active flakes so they never clump.
+function pickSpacedX(slot, targetY, xHalfRange, others) {
+  const myR = projectedRadius(slot.scale);
+  let bestX = (Math.random() * 2 - 1) * xHalfRange;
+  let bestScore = -1;
+  for (let c = 0; c < 18; c++) {
+    const candX = (Math.random() * 2 - 1) * xHalfRange;
+    let minClear = 999;
+    for (const o of others) {
+      if (o === slot || o.isHero) continue;
+      const dx = candX - o.x;
+      const dy = (targetY - o.y) * 1.15;
+      const sep = Math.hypot(dx, dy) - (myR + projectedRadius(o.scale)) * 0.55;
+      if (sep < minClear) minClear = sep;
+    }
+    if (minClear > bestScore) {
+      bestScore = minClear;
+      bestX = candX;
+    }
+  }
+  return bestX;
+}
+
+function resetSlotPose(slot, aspect, initial = false, staggerIdx = 0, totalBg = 6) {
+  // Fit snowflake scale gracefully on portrait phones as well as widescreen desktops
+  const fit = Math.min(1.0, aspect * 1.15);
+  if (slot.isHero) {
+    slot.scale = (1.28 + Math.random() * 0.18) * fit;
+    slot.depthFade = 1.0;
+    slot.fallSpeed = 0.018 + Math.random() * 0.010;
+    slot.vx = (Math.random() * 2 - 1) * 0.014; // gentle diagonal hero glide
+    slot.swayAmp = 0.12 + Math.random() * 0.08;
+    slot.swayFreq = 0.10 + Math.random() * 0.06;
+    slot.spinSpeed = 0.032 + Math.random() * 0.024;
+    // Slow rotation around the crystal's main 6-fold symmetry axis (local +Z)
+    slot.cSpinSpeed = (Math.random() < 0.5 ? 1 : -1) * (0.06 + Math.random() * 0.05);
+    slot.x = (Math.random() * 2 - 1) * Math.min(0.42, aspect * 0.22);
+    slot.y = initial ? 0.08 : 1.0 + projectedRadius(slot.scale) * 0.96;
+  } else {
+    const depth = 0.46 + Math.random() * 0.36;
+    slot.scale = depth * 1.04 * fit;
+    slot.depthFade = 0.42 + (depth - 0.46) * 0.85;
+    slot.fallSpeed = 0.015 + depth * 0.028;
+    // Distinct diagonal drift vector per flake (left, right, nearly straight)
+    slot.vx = (Math.random() * 2 - 1) * (0.018 + depth * 0.030);
+    slot.swayAmp = 0.08 + Math.random() * 0.10;
+    slot.swayFreq = 0.11 + Math.random() * 0.12;
+    slot.spinSpeed = (Math.random() < 0.5 ? 1 : -1) * (0.042 + Math.random() * 0.070);
+    // Independent slow rotation around each flake's own 6-fold symmetry axis (local +Z)
+    slot.cSpinSpeed = (Math.random() < 0.5 ? 1 : -1) * (0.08 + Math.random() * 0.09);
+    const visR = projectedRadius(slot.scale);
+    const xRange = aspect * 0.84;
+    if (initial) {
+      // Distribute background flakes evenly across both Y bands and X lanes on startup
+      const band = (staggerIdx + 0.5) / totalBg;
+      slot.y = -0.92 + band * 1.92 + (Math.random() * 0.14 - 0.07);
+      const laneOrder = [0, 3, 1, 4, 2, 5];
+      const lane = laneOrder[staggerIdx % laneOrder.length];
+      const laneWidth = (xRange * 2) / totalBg;
+      slot.x = -xRange + (lane + 0.5) * laneWidth + (Math.random() * 0.35 - 0.175) * laneWidth;
+    } else {
+      // Respawn at the top edge in the widest open horizontal gap
+      slot.y = 1.0 + visR * 0.92 + Math.random() * 0.06;
+      slot.x = pickSpacedX(slot, slot.y, xRange, state.slots);
+    }
+  }
+  slot.phase = Math.random() * Math.PI * 2;
+  slot.spinAxis = randomSpinAxis();
+  slot.quat = randomQuat();
+}
+
+async function ensureTextureLoaded(device, meta) {
+  if (!meta) return null;
+  if (state.texCache.has(meta.id)) return state.texCache.get(meta.id);
+  const res = await fetch(`../assets/hires/${meta.file}`, { cache: 'force-cache' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  let ab;
+  if (meta.file.endsWith('.gz') && typeof DecompressionStream !== 'undefined') {
+    ab = await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  } else {
+    ab = await res.arrayBuffer();
+  }
+  const tex = uploadHiResTexture(device, new Uint8Array(ab), meta.size, meta.id);
+  state.texCache.set(meta.id, tex);
+  // Keep VRAM bounded (~14 MB) across overnight runs through the 100-plate atlas
+  if (state.texCache.size > 14) {
+    const activeIds = new Set(state.slots.map((s) => s.meta?.id).filter(Boolean));
+    for (const key of state.texCache.keys()) {
+      if (!activeIds.has(key)) {
+        state.texCache.get(key)?.texture?.destroy?.();
+        state.texCache.delete(key);
+        if (state.texCache.size <= 14) break;
+      }
+    }
+  }
+  return tex;
+}
+
+async function assignNextCrystal(device, hiresPipe, slot) {
+  if (slot.loading || state.atlas.length === 0) return;
+  const meta = nextAtlasMeta(slot);
+  if (!meta) return;
+  // Reserve meta immediately so simultaneous startup fetches never pick the same family!
+  slot.meta = meta;
+  slot.loading = true;
+  try {
+    const tex = await ensureTextureLoaded(device, meta);
+    if (tex && slot.meta === meta) {
+      slot.bindGroup = hiresPipe.makeBindGroupWithBuffer(slot.uniformBuffer, tex.view);
+      slot.bindGroupTexId = meta.id;
+      if (slot.isHero) {
+        const hm = document.getElementById('hero-meta');
+        if (hm) hm.textContent = `${meta.code} · ${meta.name} · ${meta.cells.toLocaleString()} cells`;
+      }
+    }
+  } catch (err) {
+    console.error('Failed to load ambient crystal', meta.id, err);
+  } finally {
+    slot.loading = false;
+  }
+}
+
+function showFallback(msg) {
+  document.getElementById('fallback').classList.remove('hidden');
+  document.getElementById('fallback-msg').textContent = msg;
+  document.getElementById('chrome').style.display = 'none';
+}
+
+function bumpIdleChrome() {
+  const chrome = document.getElementById('chrome');
+  if (!chrome || state.uiHidden) return;
+  chrome.classList.remove('idle');
+  clearTimeout(state.idleTimer);
+  state.idleTimer = setTimeout(() => {
+    if (!state.uiHidden) chrome.classList.add('idle');
+  }, 4500);
+}
+
+async function requestWakeLock() {
+  if ('wakeLock' in navigator) {
+    try { state.wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
+  }
+}
+
+function startDevChannels() {
+  // Only poll dev endpoints on Cloudtop/localhost (zero 404 noise on GitHub Pages)
+  const h = location.hostname;
+  if (h !== 'localhost' && h !== '127.0.0.1' && !h.endsWith('.c.googlers.com')) return;
+  let baseline = null;
+  setInterval(async () => {
+    try {
+      const res = await fetch('/__version', { cache: 'no-store' });
+      if (!res.ok) return;
+      const v = (await res.text()).trim();
+      if (baseline === null) baseline = v;
+      else if (v !== baseline) location.reload();
+    } catch (_) {}
+  }, 1500);
+
+  setInterval(async () => {
+    try {
+      const res = await fetch('/__cmd', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      for (const c of data?.commands || []) {
+        if (c.cmd === 'reload') location.reload();
+        else if (c.cmd === 'set_studio' && Number.isFinite(c.studio)) {
+          state.studioMode = ((c.studio | 0) % STUDIOS.length + STUDIOS.length) % STUDIOS.length;
+          document.getElementById('btn-studio').textContent = STUDIOS[state.studioMode];
+        } else if (c.cmd === 'set_paused' && typeof c.paused === 'boolean') {
+          state.paused = c.paused;
+          document.getElementById('btn-pause').textContent = state.paused ? 'Resume' : 'Pause';
+        }
+      }
+    } catch (_) {}
+  }, 600);
+}
+
+function updateMusicUI(title = '') {
+  const btn = document.getElementById('btn-music');
+  const voiceBtn = document.getElementById('btn-voice');
+  const skipBtn = document.getElementById('btn-skip');
+  const meta = document.getElementById('track-meta');
+  const on = !!state.bells?.playing;
+  if (btn) btn.textContent = on ? '♪ Mute' : '♪ Music';
+  if (voiceBtn) {
+    voiceBtn.style.display = on ? '' : 'none';
+    const labels = { xylophone: 'Xylophone', bells: 'Bells', organ: 'Organ' };
+    voiceBtn.textContent = labels[state.bells?.voice] || 'Xylophone';
+  }
+  if (skipBtn) skipBtn.style.display = on ? '' : 'none';
+  if (meta) {
+    if (on && title) {
+      meta.textContent = `♪ ${title}`;
+      meta.style.display = '';
+    } else if (!on) {
+      meta.style.display = 'none';
+    }
+  }
+}
+
+function bindUI() {
+  state.bells = new BellsPlayer({
+    onTrackChange: (title) => {
+      updateMusicUI(title);
+      bumpIdleChrome();
+    },
+    onNoteStrike: (_midi, velocity, isBass) => {
+      const impulse = isBass ? velocity * 0.65 : velocity * 0.92;
+      state.bellPulse = Math.min(1.0, Math.max(state.bellPulse, impulse));
+    },
+  });
+
+  document.getElementById('btn-studio').addEventListener('click', () => {
+    state.studioMode = (state.studioMode + 1) % STUDIOS.length;
+    document.getElementById('btn-studio').textContent = STUDIOS[state.studioMode];
+    bumpIdleChrome();
+  });
+  document.getElementById('btn-pause').addEventListener('click', () => {
+    state.paused = !state.paused;
+    document.getElementById('btn-pause').textContent = state.paused ? 'Resume' : 'Pause';
+    if (state.paused && state.bells?.playing) state.bells.stop();
+    updateMusicUI(state.bells?.currentTitle() || '');
+    bumpIdleChrome();
+  });
+  document.getElementById('btn-music').addEventListener('click', () => {
+    state.bells.toggle();
+    updateMusicUI(state.bells.currentTitle());
+    bumpIdleChrome();
+  });
+  document.getElementById('btn-voice')?.addEventListener('click', () => {
+    state.bells.toggleVoice();
+    updateMusicUI(state.bells.currentTitle());
+    bumpIdleChrome();
+  });
+  document.getElementById('btn-skip').addEventListener('click', () => {
+    state.bells.skip();
+    updateMusicUI(state.bells.currentTitle());
+    bumpIdleChrome();
+  });
+  const fsBtn = document.getElementById('btn-fs');
+  if (!document.documentElement.requestFullscreen) {
+    fsBtn.style.display = 'none';
+  }
+  fsBtn.addEventListener('click', () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+    else document.exitFullscreen?.();
+  });
+
+  window.addEventListener('pointermove', bumpIdleChrome);
+  window.addEventListener('pointerdown', bumpIdleChrome);
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'm' || e.key === 'M') document.getElementById('btn-studio').click();
+    else if (e.key === 'u' || e.key === 'U') document.getElementById('btn-music').click();
+    else if (e.key === 'v' || e.key === 'V') document.getElementById('btn-voice')?.click();
+    else if (e.key === 'n' || e.key === 'N') document.getElementById('btn-skip').click();
+    else if (e.key === ' ') document.getElementById('btn-pause').click();
+    else if (e.key === 'f' || e.key === 'F') document.getElementById('btn-fs').click();
+    else if (e.key === 'h' || e.key === 'H') {
+      state.uiHidden = !state.uiHidden;
+      document.getElementById('chrome').classList.toggle('idle', state.uiHidden);
+    }
+    bumpIdleChrome();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') requestWakeLock();
+  });
+  bumpIdleChrome();
+}
+
+async function main() {
+  bindUI();
+  startDevChannels();
+  requestWakeLock();
+
+  const canvas = document.getElementById('gpu-canvas');
+  let gpu;
+  try {
+    gpu = await initWebGPU(canvas);
+  } catch (err) {
+    showFallback(err.message);
+    return;
+  }
+
+  const { device, context, format, hdrMode } = gpu;
+  const statusPill = document.getElementById('status-pill');
+  device.lost.then((info) => {
+    statusPill.textContent = `WebGPU lost: ${info.reason}`;
+  });
+
+  const sceneFormat = 'rgba16float';
+  const [backdropMod, hiresMod, postMod] = await Promise.all([
+    loadShaderModule(device, '../shaders/backdrop_wool.wgsl'),
+    loadShaderModule(device, '../shaders/crystal_hires_raytrace.wgsl'),
+    loadShaderModule(device, '../shaders/post_hdr.wgsl'),
+  ]);
+
+  const backdrop = createBackdropPipeline(device, sceneFormat, backdropMod);
+  const hires = createHiResPipeline(device, sceneFormat, hiresMod);
+  const post = createPostPipeline(device, sceneFormat, format, postMod);
+
+  // Create 7 true 3D crystal slots: 6 evenly staggered background companions + 1 giant hero (drawn last)
+  state.slots = [
+    makeSlot(false, 0, device, hires),
+    makeSlot(false, 1, device, hires),
+    makeSlot(false, 2, device, hires),
+    makeSlot(false, 3, device, hires),
+    makeSlot(false, 4, device, hires),
+    makeSlot(false, 5, device, hires),
+    makeSlot(true, 6, device, hires),
+  ];
+
+  // Fetch shuffled 100-plate atlas manifest & populate all 7 slots evenly across the screen
+  try {
+    const res = await fetch('../assets/hires/manifest.json', { cache: 'no-store' });
+    const m = res.ok ? await res.json() : null;
+    if (m && Array.isArray(m.hires)) {
+      state.atlas = shuffle(m.hires.slice());
+      const aspect = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight);
+      const totalBg = state.slots.length - 1;
+      for (let i = 0; i < state.slots.length; i++) {
+        const slot = state.slots[i];
+        resetSlotPose(slot, aspect, true, i, totalBg);
+        assignNextCrystal(device, hires, slot);
+      }
+    }
+  } catch (err) {
+    console.error('Failed to fetch atlas manifest', err);
+  }
+
+  let hdrTarget = null;
+  let bloomH = null;
+  let bloomV = null;
+  let postBindGroups = null;
+
+  const backdropData = new ArrayBuffer(32);
+  const backdropF32 = new Float32Array(backdropData);
+  const backdropU32 = new Uint32Array(backdropData);
+
+  const postData = new ArrayBuffer(32);
+  const postF32 = new Float32Array(postData);
+  const postU32 = new Uint32Array(postData);
+
+  let fpsAcc = 0;
+  let fpsFrames = 0;
+  let teleAcc = 0;
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    if (!hdrTarget || hdrTarget.width !== w || hdrTarget.height !== h) {
+      if (hdrTarget) hdrTarget.texture.destroy();
+      if (bloomH) bloomH.texture.destroy();
+      if (bloomV) bloomV.texture.destroy();
+      hdrTarget = createHdrTarget(device, w, h);
+      const bw = Math.max(1, Math.floor(w / 2));
+      const bh = Math.max(1, Math.floor(h / 2));
+      bloomH = createHdrTarget(device, bw, bh);
+      bloomV = createHdrTarget(device, bw, bh);
+      postBindGroups = post.makeBindGroups(hdrTarget.view, bloomH.view, bloomV.view);
+    }
+  }
+
+  function frame(now) {
+    resize();
+    const rawDt = (now - state.lastTime) * 0.001;
+    state.lastTime = now;
+    const dt = Math.min(Math.max(rawDt, 0), 0.1);
+    const w = canvas.width;
+    const h = canvas.height;
+    const aspect = w / Math.max(1, h);
+
+    // Smooth exponential decay for the bell chime visual pulse
+    state.bellPulse *= Math.exp(-dt * 4.2);
+    if (state.bellPulse < 0.002) state.bellPulse = 0;
+
+    if (!state.paused) {
+      state.elapsed += dt;
+      // Gentle pairwise separation between background flakes so cross-winds don't clump them
+      for (let i = 0; i < state.slots.length; i++) {
+        const a = state.slots[i];
+        if (a.isHero) continue;
+        for (let j = i + 1; j < state.slots.length; j++) {
+          const b = state.slots[j];
+          if (b.isHero) continue;
+          const dx = a.x - b.x;
+          const dy = a.y - b.y;
+          const dist = Math.hypot(dx, dy);
+          const minSep = (projectedRadius(a.scale) + projectedRadius(b.scale)) * 0.92;
+          if (dist > 0.001 && dist < minSep) {
+            const push = (minSep - dist) * 0.18 * dt;
+            const nx = dx / dist;
+            a.x += nx * push;
+            b.x -= nx * push;
+          }
+        }
+      }
+
+      for (const slot of state.slots) {
+        slot.x += slot.vx * dt;
+        slot.y -= slot.fallSpeed * dt;
+        const dqTumble = quatFromAxisAngle(slot.spinAxis, slot.spinSpeed * dt);
+        const dqSym = quatFromAxisAngle([0, 0, 1], slot.cSpinSpeed * dt);
+        // Right-multiply world tumble, left-multiply local c-axis symmetry spin ([0, 0, 1])
+        slot.quat = quatNormalize(quatMul(dqSym, quatMul(slot.quat, dqTumble)));
+        const visR = projectedRadius(slot.scale);
+        const sideLimit = aspect + visR * 0.98;
+        if (slot.x > sideLimit) slot.x = -sideLimit;
+        else if (slot.x < -sideLimit) slot.x = sideLimit;
+        const bottomLimit = -(1.0 + visR * 0.96);
+        if (slot.y < bottomLimit) {
+          resetSlotPose(slot, aspect, false);
+          assignNextCrystal(device, hires, slot);
+        }
+      }
+    }
+
+    const t = state.elapsed;
+    const phase = t % 628.3185;
+    const lx = Math.cos(t * 0.05 + 0.6) * 0.82;
+    const ly = 0.56;
+    const lz = 0.45 + Math.sin(t * 0.05 + 0.6) * 0.25;
+
+    backdropF32[0] = w;
+    backdropF32[1] = h;
+    backdropF32[2] = phase;
+    backdropU32[3] = state.studioMode;
+    backdropF32[4] = lx;
+    backdropF32[5] = ly;
+    backdropF32[6] = lz;
+    backdropF32[7] = state.bellPulse;
+    device.queue.writeBuffer(backdrop.uniformBuffer, 0, backdropData);
+
+    // Prepare each snowflake slot's own uniform buffer (avoids multi-draw overwrite race)
+    const drawList = [];
+    for (const slot of state.slots) {
+      if (!slot.bindGroup || !slot.meta || slot.bindGroupTexId !== slot.meta.id) continue;
+      const cx = slot.x + Math.sin(t * slot.swayFreq + slot.phase) * slot.swayAmp;
+      const cy = slot.y + Math.cos(t * slot.swayFreq * 0.63 + slot.phase * 1.7) * (slot.swayAmp * 0.22);
+      const radNdc = projectedRadius(slot.scale) * 1.12;
+
+      // Compute tight pixel scissor rect (WebGPU render-target y=0 is top, clip y=+1 is top)
+      const uCenter = (cx / aspect) * 0.5 + 0.5;
+      const vCenter = 0.5 - cy * 0.5;
+      const halfW = (radNdc / aspect) * 0.5;
+      const halfH = radNdc * 0.5;
+      const sx0 = Math.max(0, Math.floor((uCenter - halfW) * w));
+      const sy0 = Math.max(0, Math.floor((vCenter - halfH) * h));
+      const sx1 = Math.min(w, Math.ceil((uCenter + halfW) * w));
+      const sy1 = Math.min(h, Math.ceil((vCenter + halfH) * h));
+      if (sx1 <= sx0 || sy1 <= sy0) continue;
+
+      const f32 = slot.f32;
+      const u32 = slot.u32;
+      f32[0] = w;
+      f32[1] = h;
+      f32[2] = phase;
+      u32[3] = state.studioMode;
+      u32[4] = slot.isHero ? state.ssaaSamples : 1;
+      f32[5] = slot.scale;
+      f32[6] = slot.meta.max_half_z;
+      f32[7] = slot.depthFade;
+      f32[8] = slot.quat[0];
+      f32[9] = slot.quat[1];
+      f32[10] = slot.quat[2];
+      f32[11] = slot.quat[3];
+      f32[12] = lx;
+      f32[13] = ly;
+      f32[14] = lz;
+      f32[15] = state.bellPulse;
+      f32[16] = cx;
+      f32[17] = cy;
+      f32[18] = 0;
+      f32[19] = 0;
+      device.queue.writeBuffer(slot.uniformBuffer, 0, slot.data);
+      drawList.push({ slot, sx: sx0, sy: sy0, sw: sx1 - sx0, sh: sy1 - sy0 });
+    }
+
+    postF32[0] = w;
+    postF32[1] = h;
+    postF32[2] = hdrMode === 1 ? 1.15 : 0.65;
+    postU32[3] = hdrMode;
+    postF32[4] = 0.42;
+    postF32[5] = 0.95;
+    postF32[6] = 2.0;
+    postF32[7] = 0;
+    device.queue.writeBuffer(post.uniformBuffer, 0, postData);
+
+    const encoder = device.createCommandEncoder();
+    const scenePass = encoder.beginRenderPass({
+      colorAttachments: [{
+        view: hdrTarget.view,
+        clearValue: { r: 0.002, g: 0.003, b: 0.008, a: 1 },
+        loadOp: 'clear',
+        storeOp: 'store',
+      }],
+    });
+    scenePass.setPipeline(backdrop.pipeline);
+    scenePass.setBindGroup(0, backdrop.bindGroup);
+    scenePass.draw(3);
+
+    scenePass.setPipeline(hires.pipeline);
+    for (const d of drawList) {
+      scenePass.setScissorRect(d.sx, d.sy, d.sw, d.sh);
+      scenePass.setBindGroup(0, d.slot.bindGroup);
+      scenePass.draw(3);
+    }
+    scenePass.end();
+
+    const bloomHPass = encoder.beginRenderPass({
+      colorAttachments: [{ view: bloomH.view, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
+    });
+    bloomHPass.setPipeline(post.brightHPipe);
+    bloomHPass.setBindGroup(0, postBindGroups.brightH);
+    bloomHPass.draw(3);
+    bloomHPass.end();
+
+    const bloomVPass = encoder.beginRenderPass({
+      colorAttachments: [{ view: bloomV.view, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
+    });
+    bloomVPass.setPipeline(post.blurVPipe);
+    bloomVPass.setBindGroup(0, postBindGroups.blurV);
+    bloomVPass.draw(3);
+    bloomVPass.end();
+
+    const postPass = encoder.beginRenderPass({
+      colorAttachments: [{
+        view: context.getCurrentTexture().createView(),
+        clearValue: { r: 0, g: 0, b: 0, a: 1 },
+        loadOp: 'clear',
+        storeOp: 'store',
+      }],
+    });
+    postPass.setPipeline(post.composePipe);
+    postPass.setBindGroup(0, postBindGroups.compose);
+    postPass.draw(3);
+    postPass.end();
+
+    device.queue.submit([encoder.finish()]);
+
+    fpsAcc += rawDt;
+    teleAcc += rawDt;
+    fpsFrames++;
+    if (fpsAcc >= 0.5) {
+      const fps = fpsFrames / fpsAcc;
+      const ms = 1000 / Math.max(fps, 0.01);
+      statusPill.textContent = `${w}×${h} · ${fps.toFixed(0)} fps (${ms.toFixed(1)} ms) · ${drawList.length} 3D flakes`;
+      if (teleAcc >= 1.2 && (location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname.endsWith('.c.googlers.com'))) {
+        const hero = state.slots[state.slots.length - 1];
+        fetch('/__telemetry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            page: 'index-ambient',
+            mode: 'ambient',
+            kind: hero?.meta?.id || 'loading',
+            code: hero?.meta?.code || '',
+            name: hero?.meta?.name || '',
+            aa: state.ssaaSamples,
+            w, h,
+            flakes: drawList.length,
+            fps: Number(fps.toFixed(1)),
+            ms: Number(ms.toFixed(1)),
+            hdrMode,
+          }),
+        }).catch(() => {});
+        teleAcc = 0;
+      }
+      fpsAcc = 0;
+      fpsFrames = 0;
+    }
+
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+}
+
+main();
