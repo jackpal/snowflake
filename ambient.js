@@ -471,11 +471,12 @@ async function assignNextCrystal(device, hiresPipe, slot, preferredKind = null) 
     return;
   }
   if (preferredKind === null) {
-    if (state.reiterQueue.length > 0 && Math.random() < 0.30) {
+    // 50% Live Reiter (when queued) · 30% 3D DNA · 20% curated 512x512 atlas.
+    if (state.reiterQueue.length > 0 && Math.random() < 0.50) {
       assignLiveReiterCrystal(hiresPipe, slot, state.reiterQueue.shift());
       return;
     }
-    if (Math.random() < 0.35 || state.atlas.length === 0) {
+    if (Math.random() < 0.60 || state.atlas.length === 0) {
       assignDnaCrystal(slot);
       return;
     }
