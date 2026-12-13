@@ -1306,7 +1306,8 @@ async function startWebGPU3D(canvas, myGen) {
       const midY = (pts[0].y + pts[1].y) * 0.5;
       pinch3D.item.scale = Math.max(0.28, Math.min(2.6, pinch3D.scale * (curDist / pinch3D.dist)));
       const dAngle = curAngle - pinch3D.angle;
-      const dqTwist = quatFromAxisAngle([0, 0, 1], dAngle);
+      // Camera ray is rotated by q, so negate twist angle so the 3D crystal follows your fingers.
+      const dqTwist = quatFromAxisAngle([0, 0, 1], -dAngle);
       pinch3D.item.quat = quatNormalize(quatMul(dqTwist, pinch3D.quat));
       pinch3D.item.x = midX + pinch3D.offX;
       pinch3D.item.y = midY + pinch3D.offY;
