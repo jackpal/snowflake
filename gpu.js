@@ -40,7 +40,7 @@ export async function initWebGPU(canvas) {
   return { adapter, device, context, format, hdrMode };
 }
 
-export const SHADER_VERSION = '27';
+export const SHADER_VERSION = '28';
 
 export async function loadShaderModule(device, url) {
   const sep = url.includes('?') ? '&' : '?';
@@ -380,9 +380,9 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
         }
         uv = uv + vec2<f32>(0.5);
 
-        // Single bilinear tap + out-of-bounds mask so portrait screens never smear the top/bottom edge row.
-        let edge_fade = smoothstep(0.0, 0.03, uv.x) * smoothstep(1.0, 0.97, uv.x)
-                      * smoothstep(0.0, 0.05, uv.y) * smoothstep(1.0, 0.95, uv.y);
+        // Single bilinear tap with tight border mask (zero edge smear) + smooth analytical halos in all directions.
+        let edge_fade = smoothstep(0.0, 0.015, uv.x) * smoothstep(1.0, 0.985, uv.x)
+                      * smoothstep(0.0, 0.02, uv.y) * smoothstep(1.0, 0.98, uv.y);
         var sign_rgb = textureSampleLevel(neon_tex, neon_samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * edge_fade;
 
         // Apply per-letter flicker-on startup sequence when entering Gemini Neon.
@@ -398,9 +398,16 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
         let g_hum = clamp(g_base * g_dip, 0.74, 1.06);
         let pulse = 1.0 + u.bell_pulse * 0.25;
         let vig = 1.0 - smoothstep(0.25, 0.95, length(in.uv - vec2<f32>(0.5)) * 1.45);
-        let base = vec3<f32>(0.008, 0.012, 0.024) + vec3<f32>(0.022, 0.010, 0.018) * vig * smoothstep(0.0, 2.2, u.neon_age);
+        let base = vec3<f32>(0.008, 0.012, 0.024) + vec3<f32>(0.014, 0.010, 0.016) * vig * smoothstep(0.0, 2.2, u.neon_age);
+        // Elliptical soft neon wall halos centered on MERRY (y=0.28) and CHRISTMAS (y=0.77).
+        let d_merry = (uv - vec2<f32>(0.5, 0.28)) * vec2<f32>(1.55, 2.6);
+        let d_xmas  = (uv - vec2<f32>(0.5, 0.77)) * vec2<f32>(1.15, 2.8);
+        let merry_on = smoothstep(0.20, 1.15, u.neon_age);
+        let xmas_on  = smoothstep(1.30, 2.30, u.neon_age);
+        let halo_r = vec3<f32>(0.34, 0.032, 0.042) * exp(-dot(d_merry, d_merry) * 1.85) * r_hum * merry_on;
+        let halo_g = vec3<f32>(0.028, 0.30, 0.088) * exp(-dot(d_xmas, d_xmas) * 1.75) * g_hum * xmas_on;
         sign_rgb = vec3<f32>(sign_rgb.r * r_hum, sign_rgb.g * g_hum, sign_rgb.b * mix(r_hum, g_hum, 0.5)) * (0.94 * pulse * warmup);
-        return vec4<f32>(base + sign_rgb * vec3<f32>(1.15, 1.05, 1.05), 1.0);
+        return vec4<f32>(base + (halo_r + halo_g) * pulse + sign_rgb * vec3<f32>(1.15, 1.05, 1.05), 1.0);
       }
     `,
   });
