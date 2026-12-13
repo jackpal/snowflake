@@ -18,10 +18,10 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=29';
+} from './gpu.js?v=30';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
-import { ReiterGrower } from './reiter_grower.js?v=6';
+import { ReiterGrower } from './reiter_grower.js?v=7';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const TARGET_FPS = 30; // Locked at 30 Hz across desktop and iOS for cool, steady rendering.
@@ -145,7 +145,7 @@ function updateUI() {
   if (aaBtn) aaBtn.textContent = `AA ${state.ssaaSamples}×`;
 }
 
-// Showcase alternates between 16 physics-grown HD crystals and freshly seeded 3D DNA habits
+// Showcase alternates between curated physics-grown HD crystals and freshly seeded 3D DNA habits
 const DNA_3D_KINDS = [1, 2, 3, 5, 6, 7, 8, 9, 10, 0];
 
 function advanceShowcase(delta = 1) {
@@ -257,7 +257,7 @@ async function ensureHiResLoaded(meta) {
       ? hiresPipelineRef.makeBindGroup(tex.view, state.backdropTarget.view)
       : null;
     state.hiresCache.set(meta.id, { ...tex, bindGroup });
-    // Keep GPU VRAM bounded (~8 MB) while browsing a 100+ crystal atlas
+    // Keep GPU VRAM bounded (~8 MB) while browsing the curated atlas
     if (state.hiresCache.size > 10) {
       const oldestKey = state.hiresCache.keys().next().value;
       if (oldestKey && oldestKey !== meta.id && oldestKey !== state.lastHiResMeta?.id) {
@@ -303,9 +303,11 @@ function prefetchAllVolumes() {
 }
 
 function showFallback(msg) {
-  document.getElementById('fallback').classList.remove('hidden');
-  document.getElementById('fallback-msg').textContent = msg;
-  document.getElementById('overlay').classList.add('hidden');
+  document.getElementById('fallback')?.classList.remove('hidden');
+  const fm = document.getElementById('fallback-msg');
+  if (fm) fm.textContent = msg;
+  document.getElementById('overlay')?.classList.add('hidden');
+  document.getElementById('chrome')?.classList.add('hidden');
 }
 
 async function requestWakeLock() {
@@ -498,7 +500,7 @@ export async function mountLab(canvas, host = null) {
   }
   bindControls(canvas, ac.signal, isEmbedded);
 
-  // Fetch hi-res 512x512 crystal atlas manifest (100+ plates, lazy-loaded via gzip)
+  // Fetch hi-res 512x512 crystal atlas manifest (18 curated plates, lazy-loaded via gzip)
   fetch('./assets/hires/manifest.json')
     .then((r) => (r.ok ? r.json() : null))
     .then((m) => {
@@ -656,7 +658,9 @@ export async function mountLab(canvas, host = null) {
     const hn = location.hostname;
     if (hn !== 'localhost' && hn !== '127.0.0.1' && !hn.endsWith('.c.googlers.com')) return;
     const h = HABITS[state.habitIdx];
-    const modeStr = isHiResMode ? 'hires' : (isVolMode ? 'vol' : 'dna');
+    const modeStr = state.mode === 'reiter' || (state.mode === 'showcase' && state.activeEngine === 'reiter')
+      ? 'reiter'
+      : (isHiResMode ? 'hires' : (isVolMode ? 'vol' : 'dna'));
     const payload = {
       page: 'lab',
       mode: modeStr,

@@ -8,7 +8,7 @@ const CLOUD_RECIPES = [
   {
     code: 'P1f-L',
     name: 'Live Fernlike Dendrite',
-    steps: 640,
+    steps: 520,
     stages: [
       { frac: 0.25, beta: 0.56, gamma: 0.0012, alpha: 1.00 },
       { frac: 0.50, beta: 0.54, gamma: 0.0008, alpha: 1.02 },
@@ -18,7 +18,7 @@ const CLOUD_RECIPES = [
   {
     code: 'P1e-L',
     name: 'Live Sectored Star',
-    steps: 500,
+    steps: 380,
     stages: [
       { frac: 0.28, beta: 0.64, gamma: 0.0045, alpha: 0.98 },
       { frac: 0.44, beta: 0.56, gamma: 0.0010, alpha: 1.02 },
@@ -28,7 +28,7 @@ const CLOUD_RECIPES = [
   {
     code: 'P1d-L',
     name: 'Live Hollow Lace Star',
-    steps: 620,
+    steps: 480,
     stages: [
       { frac: 0.30, beta: 0.60, gamma: 0.0018, alpha: 1.00 },
       { frac: 0.45, beta: 0.53, gamma: 0.0007, alpha: 1.02 },
@@ -39,7 +39,7 @@ const CLOUD_RECIPES = [
     code: 'P1b-L',
     name: 'Live Stellar Plate',
     isPlate: true,
-    steps: 420,
+    steps: 300,
     stages: [
       { frac: 0.38, beta: 0.68, gamma: 0.0100, alpha: 0.96 },
       { frac: 0.34, beta: 0.58, gamma: 0.0025, alpha: 1.00 },
@@ -50,7 +50,7 @@ const CLOUD_RECIPES = [
     code: 'P1a-L',
     name: 'Live Hexagonal Plate',
     isPlate: true,
-    steps: 320,
+    steps: 220,
     stages: [
       { frac: 0.40, beta: 0.80, gamma: 0.0240, alpha: 0.62 },
       { frac: 0.35, beta: 0.78, gamma: 0.0200, alpha: 0.58 },
@@ -61,7 +61,7 @@ const CLOUD_RECIPES = [
     code: 'P1c-L',
     name: 'Live Sectored Plate',
     isPlate: true,
-    steps: 380,
+    steps: 260,
     stages: [
       { frac: 0.34, beta: 0.74, gamma: 0.0160, alpha: 0.72 },
       { frac: 0.36, beta: 0.62, gamma: 0.0040, alpha: 0.92 },
@@ -72,7 +72,7 @@ const CLOUD_RECIPES = [
     code: 'P1b-H',
     name: 'Live Hollow Terraced Plate',
     isPlate: true,
-    steps: 380,
+    steps: 260,
     stages: [
       { frac: 0.32, beta: 0.78, gamma: 0.0220, alpha: 0.62 },
       { frac: 0.36, beta: 0.54, gamma: 0.0014, alpha: 1.00 },
@@ -174,8 +174,8 @@ export class ReiterGrower {
       steps: base.steps || 640,
       stages: base.stages.map((st) => ({
         frac: st.frac,
-        beta: Math.max(0.32, Math.min(0.90, jitter(st.beta, 0.04))),
-        gamma: Math.max(0.0006, Math.min(0.045, jitter(st.gamma, st.gamma * 0.25))),
+        beta: Math.max(0.32, Math.min(0.88, jitter(st.beta, 0.025))),
+        gamma: Math.max(0.0006, Math.min(0.040, jitter(st.gamma, st.gamma * 0.20))),
         alpha: Math.max(0.42, Math.min(1.04, jitter(st.alpha, 0.05))),
       })),
     };

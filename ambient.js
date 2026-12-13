@@ -3,8 +3,8 @@
  * - One giant hero crystal slowly drifting downward & rotating in true 3D.
  * - Four smaller background crystals drifting at staggered depths, speeds & phases.
  * - When any crystal exits off the bottom, it seamlessly respawns above the top
- *   with a freshly picked crystal from the shuffled 100-plate physics-grown atlas.
- * - Uses per-flake scissor rects + per-slot uniform buffers for locked 60 FPS on 5K displays.
+ *   with a freshly picked crystal from live Reiter GPU growth, 3D DNA, or the curated atlas.
+ * - Uses per-flake scissor rects + per-slot uniform buffers for locked 30 fps on high-DPR displays.
  */
 
 import {
@@ -18,12 +18,12 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=29';
+} from './gpu.js?v=30';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=35';
-import { ReiterGrower } from './reiter_grower.js?v=6';
-import { mountLab } from './lab.js?v=52';
+import { ReiterGrower } from './reiter_grower.js?v=7';
+import { mountLab } from './lab.js?v=53';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.
@@ -388,7 +388,7 @@ async function ensureTextureLoaded(device, meta) {
   const tex = uploadHiResTexture(device, rgbaBytes, meta.size, meta.id);
   tex.hitGrid = buildSdfHitGrid(rgbaBytes, meta.size, 64);
   state.texCache.set(meta.id, tex);
-  // Keep VRAM bounded (~14 MB) across overnight runs through the 100-plate atlas
+  // Keep VRAM bounded (~14 MB) across overnight runs through the curated atlas
   if (state.texCache.size > 14) {
     const activeIds = new Set(state.slots.map((s) => s.meta?.id).filter(Boolean));
     for (const key of state.texCache.keys()) {
@@ -1299,7 +1299,7 @@ async function startWebGPU3D(canvas, myGen) {
     makeSlot(true, 6, device, hires, crystal),
   ];
 
-  // Populate all 7 slots: mix 11-morphology 3D DNA crystals immediately alongside the 100-plate atlas.
+  // Populate all 7 slots: mix 11-morphology 3D DNA crystals immediately alongside the curated atlas.
   if (manifest && Array.isArray(manifest.hires)) {
     state.atlas = shuffle(manifest.hires.slice());
   }

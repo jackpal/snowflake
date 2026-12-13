@@ -61,8 +61,8 @@ fn cs_step(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (x >= n || y >= n) { return; }
 
   let idx = u32(y * n + x);
-  // Keep outer boundary clamped to ambient vapor beta.
-  if (x <= 1 || y <= 1 || x >= n - 2 || y >= n - 2) {
+  // Keep an 8-cell vapor border clamped to ambient vapor beta so crystals never clip flat at the texture edge.
+  if (x <= 8 || y <= 8 || x >= n - 9 || y >= n - 9) {
     s_out[idx] = u.beta;
     return;
   }
