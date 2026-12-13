@@ -54,7 +54,11 @@ export function createHdrTarget(device, width, height) {
     label: 'scene_hdr_rgba16f',
     size: [width, height, 1],
     format: 'rgba16float',
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    usage:
+      GPUTextureUsage.RENDER_ATTACHMENT |
+      GPUTextureUsage.TEXTURE_BINDING |
+      GPUTextureUsage.COPY_SRC |
+      GPUTextureUsage.COPY_DST,
   });
   return { texture, view: texture.createView(), width, height };
 }
@@ -194,6 +198,12 @@ export function createHiResPipeline(device, sceneFormat, module) {
     addressModeU: 'clamp-to-edge',
     addressModeV: 'clamp-to-edge',
   });
+  const bgSampler = device.createSampler({
+    magFilter: 'linear',
+    minFilter: 'linear',
+    addressModeU: 'clamp-to-edge',
+    addressModeV: 'clamp-to-edge',
+  });
 
   const pipeline = device.createRenderPipeline({
     label: 'crystal_hires_raytrace',
@@ -213,22 +223,24 @@ export function createHiResPipeline(device, sceneFormat, module) {
     primitive: { topology: 'triangle-list' },
   });
 
-  function makeBindGroupWithBuffer(buffer, textureView) {
+  function makeBindGroupWithBuffer(buffer, textureView, backdropView) {
     return device.createBindGroup({
       layout: pipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer } },
         { binding: 1, resource: textureView },
         { binding: 2, resource: sampler },
+        { binding: 3, resource: backdropView },
+        { binding: 4, resource: bgSampler },
       ],
     });
   }
 
-  function makeBindGroup(textureView) {
-    return makeBindGroupWithBuffer(uniformBuffer, textureView);
+  function makeBindGroup(textureView, backdropView) {
+    return makeBindGroupWithBuffer(uniformBuffer, textureView, backdropView);
   }
 
-  return { pipeline, uniformBuffer, sampler, makeBindGroup, makeBindGroupWithBuffer };
+  return { pipeline, uniformBuffer, sampler, bgSampler, makeBindGroup, makeBindGroupWithBuffer };
 }
 
 export function uploadHiResTexture(device, bytes, size, label = 'snowflake_hd25d') {

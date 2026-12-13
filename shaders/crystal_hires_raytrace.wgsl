@@ -24,6 +24,8 @@ struct HiResUniforms {
 @group(0) @binding(0) var<uniform> u: HiResUniforms;
 @group(0) @binding(1) var hd_tex: texture_2d<f32>;
 @group(0) @binding(2) var hd_samp: sampler;
+@group(0) @binding(3) var bg_tex: texture_2d<f32>;
+@group(0) @binding(4) var bg_samp: sampler;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -222,7 +224,42 @@ fn eval_environment(dir: vec3<f32>, studio: u32, edge_var: f32) -> vec3<f32> {
   return sky * 0.85 + key_spec + key_halo + rim_spec + back_glint;
 }
 
-fn trace_hd_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
+// Samples the live rendered HDR backdrop with Snell-deflected RGB dispersion.
+// screen_uv uses WebGPU render-target convention (y = 0 at top).
+fn sample_refracted_backdrop(
+  screen_uv: vec2<f32>,
+  aspect: f32,
+  orig_dir: vec3<f32>,
+  exit_dir: vec3<f32>,
+  q_inv: vec4<f32>,
+) -> vec4<f32> {
+  let d0 = rotate_by_quat(orig_dir, q_inv);
+  let d1 = rotate_by_quat(exit_dir, q_inv);
+  let p0 = d0.xy / max(-d0.z, 0.28);
+  let p1 = d1.xy / max(-d1.z, 0.28);
+  var delta = p1 - p0;
+  let mag = length(delta);
+  if (mag > 0.65) {
+    delta = delta * (0.65 / mag);
+  }
+  let shift = vec2<f32>(delta.x / max(aspect, 0.5), -delta.y) * 0.19;
+  let uv_r = clamp(screen_uv + shift * 0.84, vec2<f32>(0.0), vec2<f32>(1.0));
+  let uv_g = clamp(screen_uv + shift * 1.00, vec2<f32>(0.0), vec2<f32>(1.0));
+  let uv_b = clamp(screen_uv + shift * 1.18, vec2<f32>(0.0), vec2<f32>(1.0));
+  let br = textureSampleLevel(bg_tex, bg_samp, uv_r, 0.0).r;
+  let bg = textureSampleLevel(bg_tex, bg_samp, uv_g, 0.0).g;
+  let bb = textureSampleLevel(bg_tex, bg_samp, uv_b, 0.0).b;
+  let bend = clamp(mag * 2.2, 0.0, 1.0);
+  return vec4<f32>(br, bg, bb, bend);
+}
+
+fn trace_hd_ray(
+  ro: vec3<f32>,
+  rd: vec3<f32>,
+  screen_uv: vec2<f32>,
+  aspect: f32,
+  q_inv: vec4<f32>,
+) -> vec4<f32> {
   // Exact thin-slab clip (|z| <= max_half_z + 0.015) + unit sphere clip
   let b_sph = dot(ro, rd);
   let c_sph = dot(ro, ro) - 1.32 * 1.32;
@@ -253,6 +290,9 @@ fn trace_hd_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
   var tir_hits = 0.0;
   var max_slope = 0.0;
 
+  var refract_bend = 0.0;
+  var bg_sampled = false;
+
   for (var bounce: i32 = 0; bounce < 4; bounce = bounce + 1) {
     var t = 0.0;
     var hit = false;
@@ -278,7 +318,16 @@ fn trace_hd_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
 
     if (!hit) {
       if (hit_any) {
-        accum = accum + throughput * eval_environment(dir, u.studio_mode, 0.04);
+        let env_exit = eval_environment(dir, u.studio_mode, 0.04);
+        let rbg = sample_refracted_backdrop(screen_uv, aspect, rd, dir, q_inv);
+        bg_sampled = true;
+        refract_bend = rbg.a;
+        if (u.studio_mode == 2u) {
+          let bg_lum = dot(rbg.rgb, vec3<f32>(0.299, 0.587, 0.114));
+          accum = accum + throughput * (vec3<f32>(bg_lum) * 0.72 + env_exit * 0.28);
+        } else {
+          accum = accum + throughput * (rbg.rgb * 0.92 + env_exit * 0.14);
+        }
       }
       break;
     }
@@ -346,14 +395,20 @@ fn trace_hd_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
   }
 
   if (!hit_any) { return vec4<f32>(0.0); }
+  if (!bg_sampled && dot(throughput, vec3<f32>(0.33)) > 0.02) {
+    let rbg = sample_refracted_backdrop(screen_uv, aspect, rd, dir, q_inv);
+    refract_bend = max(refract_bend, rbg.a);
+    accum = accum + throughput * rbg.rgb * select(0.75, 0.55, u.studio_mode == 2u);
+  }
   if (u.studio_mode == 2u) {
     let edge = clamp(tir_hits * 0.55 + pow(max_slope, 1.5) * 0.95, 0.0, 1.0);
     let lum = dot(accum, vec3<f32>(0.33, 0.34, 0.33));
     let out_val = mix(lum * 0.42, 1.18, edge * 0.85);
-    return vec4<f32>(vec3<f32>(out_val), clamp(0.20 + edge * 0.80, 0.0, 1.0));
+    return vec4<f32>(vec3<f32>(out_val), clamp(0.28 + edge * 0.72 + refract_bend * 0.25, 0.0, 1.0));
   }
   let lum = max(accum.r, max(accum.g, accum.b));
-  let alpha = clamp(0.16 + tir_hits * 0.34 + pow(max_slope, 1.7) * 0.55 + lum * 0.36, 0.0, 1.0);
+  // Higher alpha where light bends lets refracted bokeh cleanly replace the undistorted backdrop.
+  let alpha = clamp(0.22 + refract_bend * 0.58 + tir_hits * 0.32 + pow(max_slope, 1.7) * 0.45 + lum * 0.24, 0.0, 1.0);
   return vec4<f32>(accum, alpha);
 }
 
@@ -368,7 +423,9 @@ fn shade_sample(uv: vec2<f32>, aspect: f32) -> vec4<f32> {
   let cam_pos = vec3<f32>(0.0, 0.0, 2.35 / max(u.crystal_scale, 0.12));
   let ray_dir = normalize(vec3<f32>(ndc * 0.62, -1.0));
   let q = normalize(u.rot_quat);
-  let res = trace_hd_ray(rotate_by_quat(cam_pos, q), rotate_by_quat(ray_dir, q));
+  let q_inv = vec4<f32>(-q.xyz, q.w);
+  let screen_uv = vec2<f32>(uv.x, 1.0 - uv.y);
+  let res = trace_hd_ray(rotate_by_quat(cam_pos, q), rotate_by_quat(ray_dir, q), screen_uv, aspect, q_inv);
   let df = select(clamp(u.depth_fade, 0.0, 1.0), 1.0, u.depth_fade <= 0.001);
   return vec4<f32>(res.rgb * mix(0.62, 1.0, df), res.a * df);
 }

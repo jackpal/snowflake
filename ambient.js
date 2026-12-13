@@ -15,9 +15,9 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=10';
-import { quatFromAxisAngle, quatMul, quatNormalize } from '../core/trackball.js?v=4';
-import { BellsPlayer } from '../core/bells_synth.js?v=31';
+} from './gpu.js?v=11';
+import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
+import { BellsPlayer } from './core/bells_synth.js?v=32';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree'];
 
@@ -36,6 +36,7 @@ const state = {
   wakeLock: null,
   bellPulse: 0,
   bells: null,
+  backdropTarget: null,
 };
 
 function randomQuat() {
@@ -111,6 +112,7 @@ function makeSlot(isHero, idx, device, hiresPipe) {
     f32,
     u32,
     meta: null,
+    texView: null,
     bindGroup: null,
     bindGroupTexId: null,
     x: 0,
@@ -212,7 +214,7 @@ function resetSlotPose(slot, aspect, initial = false, staggerIdx = 0, totalBg = 
 async function ensureTextureLoaded(device, meta) {
   if (!meta) return null;
   if (state.texCache.has(meta.id)) return state.texCache.get(meta.id);
-  const res = await fetch(`../assets/hires/${meta.file}`, { cache: 'force-cache' });
+  const res = await fetch(`./assets/hires/${meta.file}`, { cache: 'force-cache' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   let ab;
   if (meta.file.endsWith('.gz') && typeof DecompressionStream !== 'undefined') {
@@ -246,8 +248,14 @@ async function assignNextCrystal(device, hiresPipe, slot) {
   try {
     const tex = await ensureTextureLoaded(device, meta);
     if (tex && slot.meta === meta) {
-      slot.bindGroup = hiresPipe.makeBindGroupWithBuffer(slot.uniformBuffer, tex.view);
-      slot.bindGroupTexId = meta.id;
+      slot.texView = tex.view;
+      if (state.backdropTarget) {
+        slot.bindGroup = hiresPipe.makeBindGroupWithBuffer(slot.uniformBuffer, tex.view, state.backdropTarget.view);
+        slot.bindGroupTexId = meta.id;
+      } else {
+        slot.bindGroup = null;
+        slot.bindGroupTexId = null;
+      }
       if (slot.isHero) {
         const hm = document.getElementById('hero-meta');
         if (hm) hm.textContent = `${meta.code} · ${meta.name} · ${meta.cells.toLocaleString()} cells`;
@@ -430,9 +438,9 @@ async function main() {
 
   const sceneFormat = 'rgba16float';
   const [backdropMod, hiresMod, postMod] = await Promise.all([
-    loadShaderModule(device, '../shaders/backdrop_wool.wgsl'),
-    loadShaderModule(device, '../shaders/crystal_hires_raytrace.wgsl'),
-    loadShaderModule(device, '../shaders/post_hdr.wgsl'),
+    loadShaderModule(device, './shaders/backdrop_wool.wgsl'),
+    loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl'),
+    loadShaderModule(device, './shaders/post_hdr.wgsl'),
   ]);
 
   const backdrop = createBackdropPipeline(device, sceneFormat, backdropMod);
@@ -452,7 +460,7 @@ async function main() {
 
   // Fetch shuffled 100-plate atlas manifest & populate all 7 slots evenly across the screen
   try {
-    const res = await fetch('../assets/hires/manifest.json', { cache: 'no-store' });
+    const res = await fetch('./assets/hires/manifest.json', { cache: 'no-store' });
     const m = res.ok ? await res.json() : null;
     if (m && Array.isArray(m.hires)) {
       state.atlas = shuffle(m.hires.slice());
@@ -468,6 +476,7 @@ async function main() {
     console.error('Failed to fetch atlas manifest', err);
   }
 
+  let backdropTarget = null;
   let hdrTarget = null;
   let bloomH = null;
   let bloomV = null;
@@ -494,15 +503,24 @@ async function main() {
       canvas.height = h;
     }
     if (!hdrTarget || hdrTarget.width !== w || hdrTarget.height !== h) {
+      if (backdropTarget) backdropTarget.texture.destroy();
       if (hdrTarget) hdrTarget.texture.destroy();
       if (bloomH) bloomH.texture.destroy();
       if (bloomV) bloomV.texture.destroy();
+      backdropTarget = createHdrTarget(device, w, h);
+      state.backdropTarget = backdropTarget;
       hdrTarget = createHdrTarget(device, w, h);
       const bw = Math.max(1, Math.floor(w / 2));
       const bh = Math.max(1, Math.floor(h / 2));
       bloomH = createHdrTarget(device, bw, bh);
       bloomV = createHdrTarget(device, bw, bh);
       postBindGroups = post.makeBindGroups(hdrTarget.view, bloomH.view, bloomV.view);
+      for (const slot of state.slots) {
+        if (slot.texView && slot.meta) {
+          slot.bindGroup = hires.makeBindGroupWithBuffer(slot.uniformBuffer, slot.texView, backdropTarget.view);
+          slot.bindGroupTexId = slot.meta.id;
+        }
+      }
     }
   }
 
@@ -632,18 +650,33 @@ async function main() {
     device.queue.writeBuffer(post.uniformBuffer, 0, postData);
 
     const encoder = device.createCommandEncoder();
-    const scenePass = encoder.beginRenderPass({
+    const bgPass = encoder.beginRenderPass({
       colorAttachments: [{
-        view: hdrTarget.view,
+        view: backdropTarget.view,
         clearValue: { r: 0.002, g: 0.003, b: 0.008, a: 1 },
         loadOp: 'clear',
         storeOp: 'store',
       }],
     });
-    scenePass.setPipeline(backdrop.pipeline);
-    scenePass.setBindGroup(0, backdrop.bindGroup);
-    scenePass.draw(3);
+    bgPass.setPipeline(backdrop.pipeline);
+    bgPass.setBindGroup(0, backdrop.bindGroup);
+    bgPass.draw(3);
+    bgPass.end();
 
+    // Hardware copy lets crystal_hires_raytrace refract the clean live backdrop without a feedback loop.
+    encoder.copyTextureToTexture(
+      { texture: backdropTarget.texture },
+      { texture: hdrTarget.texture },
+      [w, h, 1],
+    );
+
+    const scenePass = encoder.beginRenderPass({
+      colorAttachments: [{
+        view: hdrTarget.view,
+        loadOp: 'load',
+        storeOp: 'store',
+      }],
+    });
     scenePass.setPipeline(hires.pipeline);
     for (const d of drawList) {
       scenePass.setScissorRect(d.sx, d.sy, d.sw, d.sh);

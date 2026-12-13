@@ -112,6 +112,7 @@ export class BellsPlayer {
     this.bassIdx = 0;
     this.melodyNextTime = now + 0.15;
     this.bassNextTime = now + 0.15;
+    this.lastAudibleEnd = now + 0.15;
     if (this.onTrackChange) this.onTrackChange(carol.title);
   }
 
@@ -187,6 +188,8 @@ export class BellsPlayer {
         ];
 
     const stopAt = time + susDur + rel + 0.05;
+    // Account for cathedral reverb tail so the 1.0s inter-song rest starts after sound fades.
+    this.lastAudibleEnd = Math.max(this.lastAudibleEnd, time + susDur + rel + 1.8);
     for (const [ratio, amp, cents] of stops) {
       const f = freq * ratio;
       if (f > 9000) continue;
@@ -292,6 +295,7 @@ export class BellsPlayer {
       osc.start(time);
       osc.stop(time + dec + 0.04);
     }
+    this.lastAudibleEnd = Math.max(this.lastAudibleEnd, time + baseDecay * 0.85);
 
     // Subtle wooden/metallic mallet strike transient
     if (!isBass && this.noiseBuf) {
@@ -387,10 +391,10 @@ export class BellsPlayer {
     }
 
     const endTime = Array.isArray(carol.bass)
-      ? Math.max(this.melodyNextTime, this.bassNextTime)
-      : this.melodyNextTime;
+      ? Math.max(this.melodyNextTime, this.bassNextTime, this.lastAudibleEnd)
+      : Math.max(this.melodyNextTime, this.lastAudibleEnd);
     const bassDone = !Array.isArray(carol.bass) || this.bassIdx >= carol.bass.length;
-    if (this.melodyIdx >= carol.melody.length && bassDone && now >= endTime - 0.1) {
+    if (this.melodyIdx >= carol.melody.length && bassDone && now >= Math.max(this.melodyNextTime, this.bassNextTime) - 0.1) {
       this.intermissionUntil = endTime + 1.0;
     }
   }

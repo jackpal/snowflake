@@ -16,9 +16,9 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=10';
-import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from '../core/trackball.js?v=4';
-import { HABITS, generateCrystalDna, randomCrystalSeed } from '../core/crystal_dna.js?v=8';
+} from './gpu.js?v=11';
+import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
+import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree'];
 
@@ -55,6 +55,7 @@ const state = {
   elapsed: 0,
   lastTime: performance.now(),
   wakeLock: null,
+  backdropTarget: null,
 };
 
 function effectiveEngine() {
@@ -185,7 +186,7 @@ let hiresPipelineRef = null;
 async function ensureHiResLoaded(meta) {
   if (!meta || !gpuRef || !hiresPipelineRef || state.hiresCache.has(meta.id)) return;
   try {
-    const res = await fetch(`../assets/hires/${meta.file}`, { cache: 'force-cache' });
+    const res = await fetch(`./assets/hires/${meta.file}`, { cache: 'force-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     let ab;
     if (meta.file.endsWith('.gz') && typeof DecompressionStream !== 'undefined') {
@@ -195,7 +196,9 @@ async function ensureHiResLoaded(meta) {
     }
     const bytes = new Uint8Array(ab);
     const tex = uploadHiResTexture(gpuRef.device, bytes, meta.size, meta.id);
-    const bindGroup = hiresPipelineRef.makeBindGroup(tex.view);
+    const bindGroup = state.backdropTarget
+      ? hiresPipelineRef.makeBindGroup(tex.view, state.backdropTarget.view)
+      : null;
     state.hiresCache.set(meta.id, { ...tex, bindGroup });
     // Keep GPU VRAM bounded (~8 MB) while browsing a 100+ crystal atlas
     if (state.hiresCache.size > 10) {
@@ -223,7 +226,7 @@ async function ensureVolumeLoaded(meta) {
   if (!meta || !gpuRef || !volPipelineRef || state.volCache.has(meta.id)) return;
   state.volLoading = true;
   try {
-    const res = await fetch(`../assets/volumes/${meta.file}`, { cache: 'no-store' });
+    const res = await fetch(`./assets/volumes/${meta.file}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const bytes = new Uint8Array(await res.arrayBuffer());
     const tex = uploadVolumeTexture(gpuRef.device, bytes, meta.vx, meta.vy, meta.vz, meta.id);
@@ -417,7 +420,7 @@ async function main() {
   requestWakeLock();
 
   // Fetch hi-res 512x512 crystal atlas manifest (100+ plates, lazy-loaded via gzip)
-  fetch('../assets/hires/manifest.json', { cache: 'no-store' })
+  fetch('./assets/hires/manifest.json', { cache: 'no-store' })
     .then((r) => (r.ok ? r.json() : null))
     .then((m) => {
       if (m && Array.isArray(m.hires)) {
@@ -437,7 +440,7 @@ async function main() {
     .catch(() => {});
 
   // Fetch grown-volume manifest in the background (non-blocking)
-  fetch('../assets/volumes/manifest.json', { cache: 'no-store' })
+  fetch('./assets/volumes/manifest.json', { cache: 'no-store' })
     .then((r) => (r.ok ? r.json() : null))
     .then((m) => {
       if (m && Array.isArray(m.volumes)) {
@@ -469,11 +472,11 @@ async function main() {
 
   const sceneFormat = 'rgba16float';
   const [backdropMod, crystalMod, volumeMod, hiresMod, postMod] = await Promise.all([
-    loadShaderModule(device, '../shaders/backdrop_wool.wgsl'),
-    loadShaderModule(device, '../shaders/crystal_raytrace.wgsl'),
-    loadShaderModule(device, '../shaders/crystal_volume_raytrace.wgsl'),
-    loadShaderModule(device, '../shaders/crystal_hires_raytrace.wgsl'),
-    loadShaderModule(device, '../shaders/post_hdr.wgsl'),
+    loadShaderModule(device, './shaders/backdrop_wool.wgsl'),
+    loadShaderModule(device, './shaders/crystal_raytrace.wgsl'),
+    loadShaderModule(device, './shaders/crystal_volume_raytrace.wgsl'),
+    loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl'),
+    loadShaderModule(device, './shaders/post_hdr.wgsl'),
   ]);
 
   const backdrop = createBackdropPipeline(device, sceneFormat, backdropMod);
@@ -492,6 +495,7 @@ async function main() {
     prefetchNextHiRes(2);
   }
 
+  let backdropTarget = null;
   let hdrTarget = null;
   let bloomH = null;
   let bloomV = null;
@@ -555,15 +559,23 @@ async function main() {
       canvas.height = h;
     }
     if (!hdrTarget || hdrTarget.width !== w || hdrTarget.height !== h) {
+      if (backdropTarget) backdropTarget.texture.destroy();
       if (hdrTarget) hdrTarget.texture.destroy();
       if (bloomH) bloomH.texture.destroy();
       if (bloomV) bloomV.texture.destroy();
+      backdropTarget = createHdrTarget(device, w, h);
+      state.backdropTarget = backdropTarget;
       hdrTarget = createHdrTarget(device, w, h);
       const bw = Math.max(1, Math.floor(w / 2));
       const bh = Math.max(1, Math.floor(h / 2));
       bloomH = createHdrTarget(device, bw, bh);
       bloomV = createHdrTarget(device, bw, bh);
       postBindGroups = post.makeBindGroups(hdrTarget.view, bloomH.view, bloomV.view);
+      for (const entry of state.hiresCache.values()) {
+        if (entry?.view) {
+          entry.bindGroup = hires.makeBindGroup(entry.view, backdropTarget.view);
+        }
+      }
     }
   }
 
@@ -709,18 +721,34 @@ async function main() {
     device.queue.writeBuffer(post.uniformBuffer, 0, postData);
 
     const encoder = device.createCommandEncoder();
-    const scenePass = encoder.beginRenderPass({
+    const bgPass = encoder.beginRenderPass({
       colorAttachments: [{
-        view: hdrTarget.view,
+        view: backdropTarget.view,
         clearValue: { r: 0.002, g: 0.003, b: 0.008, a: 1 },
         loadOp: 'clear',
         storeOp: 'store',
       }],
     });
-    scenePass.setPipeline(backdrop.pipeline);
-    scenePass.setBindGroup(0, backdrop.bindGroup);
-    scenePass.draw(3);
-    if (activeHiResGpu) {
+    bgPass.setPipeline(backdrop.pipeline);
+    bgPass.setBindGroup(0, backdrop.bindGroup);
+    bgPass.draw(3);
+    bgPass.end();
+
+    // Hardware copy lets crystal_hires_raytrace refract the live backdrop without a feedback loop.
+    encoder.copyTextureToTexture(
+      { texture: backdropTarget.texture },
+      { texture: hdrTarget.texture },
+      [canvas.width, canvas.height, 1],
+    );
+
+    const scenePass = encoder.beginRenderPass({
+      colorAttachments: [{
+        view: hdrTarget.view,
+        loadOp: 'load',
+        storeOp: 'store',
+      }],
+    });
+    if (activeHiResGpu?.bindGroup) {
       scenePass.setPipeline(hires.pipeline);
       scenePass.setBindGroup(0, activeHiResGpu.bindGroup);
       scenePass.draw(3);
