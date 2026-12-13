@@ -40,7 +40,7 @@ export async function initWebGPU(canvas) {
   return { adapter, device, context, format, hdrMode };
 }
 
-export const SHADER_VERSION = '12';
+export const SHADER_VERSION = '13';
 
 export async function loadShaderModule(device, url) {
   const sep = url.includes('?') ? '&' : '?';
@@ -90,6 +90,65 @@ export function createBackdropPipeline(device, sceneFormat, module) {
   });
 
   return { pipeline, bindGroup, uniformBuffer };
+}
+
+export function createBlitPipeline(device, sceneFormat) {
+  const module = device.createShaderModule({
+    label: 'backdrop_blit',
+    code: `
+      @group(0) @binding(0) var src_tex: texture_2d<f32>;
+      @group(0) @binding(1) var src_samp: sampler;
+
+      struct VsOut {
+        @builtin(position) pos: vec4<f32>,
+        @location(0) uv: vec2<f32>,
+      };
+
+      @vertex
+      fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+        let p = vec2<f32>(
+          select(-1.0, 3.0, vid == 1u),
+          select(-1.0, 3.0, vid == 2u),
+        );
+        var out: VsOut;
+        out.pos = vec4<f32>(p, 0.0, 1.0);
+        out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+        return out;
+      }
+
+      @fragment
+      fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+        return textureSampleLevel(src_tex, src_samp, in.uv, 0.0);
+      }
+    `,
+  });
+  const sampler = device.createSampler({
+    magFilter: 'linear',
+    minFilter: 'linear',
+    addressModeU: 'clamp-to-edge',
+    addressModeV: 'clamp-to-edge',
+  });
+  const pipeline = device.createRenderPipeline({
+    label: 'backdrop_blit',
+    layout: 'auto',
+    vertex: { module, entryPoint: 'vs_main' },
+    fragment: {
+      module,
+      entryPoint: 'fs_main',
+      targets: [{ format: sceneFormat }],
+    },
+    primitive: { topology: 'triangle-list' },
+  });
+  function makeBindGroup(textureView) {
+    return device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: textureView },
+        { binding: 1, resource: sampler },
+      ],
+    });
+  }
+  return { pipeline, sampler, makeBindGroup };
 }
 
 export function createCrystalPipeline(device, sceneFormat, module) {

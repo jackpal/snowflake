@@ -12,10 +12,11 @@ import {
   loadShaderModule,
   createHdrTarget,
   createBackdropPipeline,
+  createBlitPipeline,
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=12';
+} from './gpu.js?v=13';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { BellsPlayer } from './core/bells_synth.js?v=32';
 
@@ -453,6 +454,7 @@ async function main() {
   ]);
 
   const backdrop = createBackdropPipeline(device, sceneFormat, backdropMod);
+  const blit = createBlitPipeline(device, sceneFormat);
   const hires = createHiResPipeline(device, sceneFormat, hiresMod);
   const post = createPostPipeline(device, sceneFormat, format, postMod);
 
@@ -480,6 +482,7 @@ async function main() {
   }
 
   let backdropTarget = null;
+  let blitBindGroup = null;
   let hdrTarget = null;
   let bloomH = null;
   let bloomV = null;
@@ -510,11 +513,13 @@ async function main() {
       if (hdrTarget) hdrTarget.texture.destroy();
       if (bloomH) bloomH.texture.destroy();
       if (bloomV) bloomV.texture.destroy();
-      backdropTarget = createHdrTarget(device, w, h);
-      state.backdropTarget = backdropTarget;
-      hdrTarget = createHdrTarget(device, w, h);
       const bw = Math.max(1, Math.floor(w / 2));
       const bh = Math.max(1, Math.floor(h / 2));
+      // Half-res bokeh buffer cuts backdrop VRAM and fragment work by 75%.
+      backdropTarget = createHdrTarget(device, bw, bh);
+      blitBindGroup = blit.makeBindGroup(backdropTarget.view);
+      state.backdropTarget = backdropTarget;
+      hdrTarget = createHdrTarget(device, w, h);
       bloomH = createHdrTarget(device, bw, bh);
       bloomV = createHdrTarget(device, bw, bh);
       postBindGroups = post.makeBindGroups(hdrTarget.view, bloomH.view, bloomV.view);
@@ -587,8 +592,8 @@ async function main() {
     const ly = 0.56;
     const lz = 0.45 + Math.sin(t * 0.05 + 0.6) * 0.25;
 
-    backdropF32[0] = w;
-    backdropF32[1] = h;
+    backdropF32[0] = backdropTarget.width;
+    backdropF32[1] = backdropTarget.height;
     backdropF32[2] = phase;
     backdropU32[3] = state.studioMode;
     backdropF32[4] = lx;
@@ -666,20 +671,18 @@ async function main() {
     bgPass.draw(3);
     bgPass.end();
 
-    // Hardware copy lets crystal_hires_raytrace refract the clean live backdrop without a feedback loop.
-    encoder.copyTextureToTexture(
-      { texture: backdropTarget.texture },
-      { texture: hdrTarget.texture },
-      [w, h, 1],
-    );
-
+    // Bilinear-upsample half-res bokeh into hdrTarget, then draw crystals refracting the clean half-res target.
     const scenePass = encoder.beginRenderPass({
       colorAttachments: [{
         view: hdrTarget.view,
-        loadOp: 'load',
+        clearValue: { r: 0.002, g: 0.003, b: 0.008, a: 1 },
+        loadOp: 'clear',
         storeOp: 'store',
       }],
     });
+    scenePass.setPipeline(blit.pipeline);
+    scenePass.setBindGroup(0, blitBindGroup);
+    scenePass.draw(3);
     scenePass.setPipeline(hires.pipeline);
     for (const d of drawList) {
       scenePass.setScissorRect(d.sx, d.sy, d.sw, d.sh);
