@@ -20,6 +20,7 @@ import {
 } from './gpu.js?v=20';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { BellsPlayer } from './core/bells_synth.js?v=35';
+import { mountLab } from './lab.js?v=39';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.
@@ -69,6 +70,8 @@ const state = {
   bells: null,
   backdropTarget: null,
   activeMode: '3d', // '3d' | '2d'
+  activeView: 'screensaver', // 'screensaver' | 'lab'
+  labHandle: null,
   renderGen: 0,
   rafId: 0,
   gpuDevice: null,
@@ -506,8 +509,18 @@ function bindUI() {
     state.studioMode = (state.studioMode + 1) % STUDIOS.length;
     if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
     studioBtn.textContent = STUDIOS[state.studioMode];
+    state.labHandle?.setStudioMode(state.studioMode);
     state.dirty = true;
     saveSettings();
+    bumpIdleChrome();
+  });
+  const viewBtn = document.getElementById('btn-view');
+  if (viewBtn && !navigator.gpu) {
+    viewBtn.style.display = 'none';
+  }
+  viewBtn?.addEventListener('click', () => {
+    if (state.switching) return;
+    switchRenderMode(state.activeView === 'lab' ? state.activeMode : 'lab');
     bumpIdleChrome();
   });
   const modeBtn = document.getElementById('btn-mode');
@@ -537,6 +550,7 @@ function bindUI() {
       state.resumeMusicOnUnpause = false;
       state.bells?.resume();
     }
+    state.labHandle?.setPaused(state.paused);
     state.dirty = true;
     updateMusicUI(state.bells?.currentTitle() || '');
     bumpIdleChrome();
@@ -579,6 +593,7 @@ function bindUI() {
     else if (e.key === 'n' || e.key === 'N') document.getElementById('btn-skip').click();
     else if (e.key === ' ') document.getElementById('btn-pause').click();
     else if (e.key === 'f' || e.key === 'F') document.getElementById('btn-fs').click();
+    else if (e.key === 'l' || e.key === 'L') document.getElementById('btn-view')?.click();
     else if (e.key === '2') document.getElementById('btn-mode')?.click();
     else if (e.key === 'h' || e.key === 'H') {
       state.uiHidden = !state.uiHidden;
@@ -607,6 +622,11 @@ function stopActiveRenderer() {
     cancelAnimationFrame(state.rafId);
     state.rafId = 0;
   }
+  if (state.labHandle) {
+    const h = state.labHandle;
+    state.labHandle = null;
+    try { h.destroy(); } catch (_) {}
+  }
   if (state.gpuDevice) {
     const d = state.gpuDevice;
     state.gpuDevice = null;
@@ -626,33 +646,71 @@ async function switchRenderMode(targetMode, reason = '') {
     const url = new URL(window.location.href);
     const modeBtn = document.getElementById('btn-mode');
     const studioBtn = document.getElementById('btn-studio');
+    const viewBtn = document.getElementById('btn-view');
+    const heroMeta = document.getElementById('hero-meta');
+    const caption = document.getElementById('caption');
+    const labRow = document.getElementById('lab-row');
+    const kbdHint = document.getElementById('kbd-hint');
     const canvas = replaceCanvas();
 
-    if (targetMode === '2d' || !navigator.gpu) {
-      state.activeMode = '2d';
+    if (targetMode === 'lab' && navigator.gpu) {
+      state.activeView = 'lab';
       state.dirty = true;
-      saveSettings();
-      if (url.searchParams.get('fallback') !== '1') {
-        url.searchParams.set('fallback', '1');
-        window.history.replaceState(null, '', url.toString());
-      }
-      if (modeBtn) modeBtn.textContent = '3D Mode';
-      if (studioBtn) studioBtn.style.display = 'none';
-      startFallback2D(canvas, reason || '2D Canvas mode enabled.', myGen);
-    } else {
-      state.activeMode = '3d';
-      state.dirty = true;
-      saveSettings();
-      if (url.searchParams.has('fallback')) {
-        url.searchParams.delete('fallback');
-        window.history.replaceState(null, '', url.toString());
-      }
-      if (modeBtn) modeBtn.textContent = '2D Mode';
+      url.searchParams.set('view', 'lab');
+      url.searchParams.delete('fallback');
+      window.history.replaceState(null, '', url.toString());
+      if (viewBtn) viewBtn.textContent = '← Screensaver';
+      if (modeBtn) modeBtn.style.visibility = 'hidden';
       if (studioBtn) {
+        studioBtn.style.visibility = '';
         studioBtn.style.display = '';
         studioBtn.textContent = STUDIOS[state.studioMode];
       }
-      const heroMeta = document.getElementById('hero-meta');
+      heroMeta?.classList.add('hidden');
+      caption?.classList.remove('hidden');
+      labRow?.classList.remove('hidden');
+      if (kbdHint) kbdHint.textContent = 'Drag to spin · ←/→ shape · R new seed · D/G mode · L screensaver · M studio · U music · Space pause · H hide UI';
+      state.labHandle = await mountLab(canvas, {
+        getStudioMode: () => state.studioMode,
+        getPaused: () => state.paused,
+      });
+    } else if (targetMode === '2d' || !navigator.gpu) {
+      state.activeView = 'screensaver';
+      state.activeMode = '2d';
+      state.dirty = true;
+      saveSettings();
+      url.searchParams.delete('view');
+      if (url.searchParams.get('fallback') !== '1') {
+        url.searchParams.set('fallback', '1');
+      }
+      window.history.replaceState(null, '', url.toString());
+      if (viewBtn) viewBtn.textContent = 'Optical Lab →';
+      if (modeBtn) { modeBtn.style.visibility = ''; modeBtn.textContent = '3D Mode'; }
+      if (studioBtn) studioBtn.style.visibility = 'hidden';
+      heroMeta?.classList.remove('hidden');
+      caption?.classList.add('hidden');
+      labRow?.classList.add('hidden');
+      if (kbdHint) kbdHint.textContent = 'Drag/fling flakes · M studio · L lab · 2 2D/3D · U music · V voice · N next · Space pause · F fullscreen · H hide UI';
+      startFallback2D(canvas, reason || '2D Canvas mode enabled.', myGen);
+    } else {
+      state.activeView = 'screensaver';
+      state.activeMode = '3d';
+      state.dirty = true;
+      saveSettings();
+      url.searchParams.delete('view');
+      url.searchParams.delete('fallback');
+      window.history.replaceState(null, '', url.toString());
+      if (viewBtn) viewBtn.textContent = 'Optical Lab →';
+      if (modeBtn) { modeBtn.style.visibility = ''; modeBtn.textContent = '2D Mode'; }
+      if (studioBtn) {
+        studioBtn.style.visibility = '';
+        studioBtn.style.display = '';
+        studioBtn.textContent = STUDIOS[state.studioMode];
+      }
+      heroMeta?.classList.remove('hidden');
+      caption?.classList.add('hidden');
+      labRow?.classList.add('hidden');
+      if (kbdHint) kbdHint.textContent = 'Drag/fling flakes · M studio · L lab · 2 2D/3D · U music · V voice · N next · Space pause · F fullscreen · H hide UI';
       if (heroMeta) heroMeta.textContent = 'Loading 100-plate snowflake atlas…';
       await startWebGPU3D(canvas, myGen);
     }
@@ -665,7 +723,7 @@ function startFallback2D(canvas, reason, myGen) {
   const fb = document.getElementById('fallback');
   if (fb) fb.classList.add('hidden');
   const studioBtn = document.getElementById('btn-studio');
-  if (studioBtn) studioBtn.style.display = 'none';
+  if (studioBtn) studioBtn.style.visibility = 'hidden';
   const heroMeta = document.getElementById('hero-meta');
   if (heroMeta) {
     heroMeta.textContent = '2D mode · 3D ice requires WebGPU (Chrome 113+, Safari 26+, Firefox 141+)';
@@ -1649,9 +1707,12 @@ async function main() {
   startDevChannels();
   requestWakeLock();
   const params = new URLSearchParams(window.location.search);
+  const explicitView = params.get('view');
   const explicitFallback = params.get('fallback');
   const wantsFallback = explicitFallback === '1' || (explicitFallback !== '0' && initialSettings.renderMode === '2d');
-  if (wantsFallback || !navigator.gpu) {
+  if (explicitView === 'lab' && navigator.gpu) {
+    await switchRenderMode('lab');
+  } else if (wantsFallback || !navigator.gpu) {
     await switchRenderMode('2d', wantsFallback ? '2D Canvas mode enabled.' : 'WebGPU is unavailable in this browser.');
   } else {
     await switchRenderMode('3d');

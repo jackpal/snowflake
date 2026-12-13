@@ -260,8 +260,9 @@ async function requestWakeLock() {
   }
 }
 
-function bindControls(canvas) {
-  const overlay = document.getElementById('overlay');
+function bindControls(canvas, signal = null, isEmbedded = false) {
+  const opts = signal ? { signal } : undefined;
+  const overlay = document.getElementById('overlay') || document.getElementById('chrome');
   const caption = document.getElementById('caption');
   const btnPause = document.getElementById('btn-pause');
 
@@ -270,55 +271,57 @@ function bindControls(canvas) {
     btnPause.textContent = state.paused ? 'Resume' : 'Pause';
   };
 
-  document.getElementById('btn-mode-showcase')?.addEventListener('click', () => setMode('showcase'));
-  document.getElementById('btn-mode-hires')?.addEventListener('click', () => setMode('hires'));
-  document.getElementById('btn-mode-dna').addEventListener('click', () => setMode('dna'));
-  document.getElementById('btn-mode-vol').addEventListener('click', () => setMode('vol'));
+  document.getElementById('btn-mode-showcase')?.addEventListener('click', () => setMode('showcase'), opts);
+  document.getElementById('btn-mode-hires')?.addEventListener('click', () => setMode('hires'), opts);
+  document.getElementById('btn-mode-dna')?.addEventListener('click', () => setMode('dna'), opts);
+  document.getElementById('btn-mode-vol')?.addEventListener('click', () => setMode('vol'), opts);
   document.getElementById('btn-auto')?.addEventListener('click', () => {
     state.autoAdvance = !state.autoAdvance;
     state.showcaseTimer = 0;
     updateUI();
-  });
-  document.getElementById('btn-prev').addEventListener('click', () => cycleShape(-1));
-  document.getElementById('btn-next').addEventListener('click', () => cycleShape(1));
-  document.getElementById('btn-seed').addEventListener('click', rerollSeed);
+  }, opts);
+  document.getElementById('btn-prev')?.addEventListener('click', () => cycleShape(-1), opts);
+  document.getElementById('btn-next')?.addEventListener('click', () => cycleShape(1), opts);
+  document.getElementById('btn-seed')?.addEventListener('click', rerollSeed, opts);
   document.getElementById('btn-aa')?.addEventListener('click', () => {
     state.ssaaSamples = state.ssaaSamples === 4 ? 1 : 4;
     updateUI();
-  });
-  document.getElementById('btn-studio').addEventListener('click', () => {
-    state.studioMode = (state.studioMode + 1) % STUDIOS.length;
-    if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
-    updateUI();
-  });
-  btnPause.addEventListener('click', togglePause);
-  const fsBtn = document.getElementById('btn-fs');
-  if (!document.documentElement.requestFullscreen) {
-    fsBtn.style.display = 'none';
+  }, opts);
+  if (!isEmbedded) {
+    document.getElementById('btn-studio')?.addEventListener('click', () => {
+      state.studioMode = (state.studioMode + 1) % STUDIOS.length;
+      if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
+      updateUI();
+    }, opts);
+    btnPause?.addEventListener('click', togglePause, opts);
+    const fsBtn = document.getElementById('btn-fs');
+    if (fsBtn && !document.documentElement.requestFullscreen) {
+      fsBtn.style.display = 'none';
+    }
+    fsBtn?.addEventListener('click', () => {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+      else document.exitFullscreen?.();
+    }, opts);
   }
-  fsBtn.addEventListener('click', () => {
-    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
-    else document.exitFullscreen?.();
-  });
 
   canvas.addEventListener('pointerdown', (e) => {
     state.trackball.begin(e.clientX, e.clientY, canvas.getBoundingClientRect());
     canvas.setPointerCapture(e.pointerId);
-  });
+  }, opts);
   canvas.addEventListener('pointermove', (e) => {
     state.trackball.move(e.clientX, e.clientY, canvas.getBoundingClientRect());
-  });
+  }, opts);
   const endDrag = () => { state.trackball.end(); };
-  canvas.addEventListener('pointerup', endDrag);
-  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('pointerup', endDrag, opts);
+  canvas.addEventListener('pointercancel', endDrag, opts);
 
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     state.scale = Math.max(0.6, Math.min(2.2, state.scale - e.deltaY * 0.001));
-  }, { passive: false });
+  }, { passive: false, ...(signal ? { signal } : {}) });
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowRight' || e.key === 'n' || e.key === 'N') cycleShape(1);
+    if (e.key === 'ArrowRight' || (!isEmbedded && (e.key === 'n' || e.key === 'N'))) cycleShape(1);
     else if (e.key === 'ArrowLeft' || e.key === 'p' || e.key === 'P') cycleShape(-1);
     else if (e.key === 'r' || e.key === 'R') rerollSeed();
     else if (e.key === 's' || e.key === 'S') setMode('showcase');
@@ -328,26 +331,27 @@ function bindControls(canvas) {
     else if (e.key === 'a' || e.key === 'A') {
       state.ssaaSamples = state.ssaaSamples === 4 ? 1 : 4;
       updateUI();
-    }
-    else if (e.key === 'm' || e.key === 'M') {
-      state.studioMode = (state.studioMode + 1) % STUDIOS.length;
-    if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
-      updateUI();
-    } else if (e.key === ' ') togglePause();
-    else if (e.key === 'h' || e.key === 'H') {
-      state.uiHidden = !state.uiHidden;
-      overlay.classList.toggle('hidden', state.uiHidden);
     } else if (e.key === 'i' || e.key === 'I') {
       state.showCaption = !state.showCaption;
-      caption.style.opacity = state.showCaption ? '1' : '0';
-    } else if (e.key === 'f' || e.key === 'F') {
-      document.getElementById('btn-fs').click();
+      if (caption) caption.style.opacity = state.showCaption ? '1' : '0';
+    } else if (!isEmbedded && (e.key === 'm' || e.key === 'M')) {
+      state.studioMode = (state.studioMode + 1) % STUDIOS.length;
+      if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
+      updateUI();
+    } else if (!isEmbedded && e.key === ' ') togglePause();
+    else if (!isEmbedded && (e.key === 'h' || e.key === 'H')) {
+      state.uiHidden = !state.uiHidden;
+      overlay?.classList.toggle('hidden', state.uiHidden);
+    } else if (!isEmbedded && (e.key === 'f' || e.key === 'F')) {
+      document.getElementById('btn-fs')?.click();
     }
-  });
+  }, opts);
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') requestWakeLock();
-  });
+  if (!isEmbedded) {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') requestWakeLock();
+    }, opts);
+  }
 }
 
 function startDevAutoReload() {
@@ -417,17 +421,31 @@ function startDevAutoReload() {
   }, 450);
 }
 
-async function main() {
+export async function mountLab(canvas, host = null) {
+  const isEmbedded = !!host;
+  const ac = new AbortController();
+  let alive = true;
+  let rafId = 0;
+  let activeDevice = null;
+
+  if (host) {
+    state.studioMode = host.getStudioMode();
+    state.paused = host.getPaused();
+    if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
+  }
+
   updateUI();
-  startDevAutoReload();
-  const canvas = document.getElementById('gpu-canvas');
-  bindControls(canvas);
-  requestWakeLock();
+  if (!isEmbedded) {
+    startDevAutoReload();
+    requestWakeLock();
+  }
+  bindControls(canvas, ac.signal, isEmbedded);
 
   // Fetch hi-res 512x512 crystal atlas manifest (100+ plates, lazy-loaded via gzip)
-  fetch('./assets/hires/manifest.json', { cache: 'no-store' })
+  fetch('./assets/hires/manifest.json')
     .then((r) => (r.ok ? r.json() : null))
     .then((m) => {
+      if (!alive) return;
       if (m && Array.isArray(m.hires)) {
         // Fisher-Yates shuffle so every session opens a fresh random page of the atlas
         const arr = m.hires.slice();
@@ -445,9 +463,10 @@ async function main() {
     .catch(() => {});
 
   // Fetch grown-volume manifest in the background (non-blocking)
-  fetch('./assets/volumes/manifest.json', { cache: 'no-store' })
+  fetch('./assets/volumes/manifest.json')
     .then((r) => (r.ok ? r.json() : null))
     .then((m) => {
+      if (!alive) return;
       if (m && Array.isArray(m.volumes)) {
         state.volumes = m.volumes;
         prefetchAllVolumes();
@@ -459,20 +478,44 @@ async function main() {
     })
     .catch(() => {});
 
+  const destroy = () => {
+    alive = false;
+    ac.abort();
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    state.hiresCache.clear();
+    state.volCache.clear();
+    state.lastHiResGpu = null;
+    state.lastVolGpu = null;
+    state.backdropTarget = null;
+    gpuRef = null;
+    if (activeDevice) {
+      try { activeDevice.destroy(); } catch (_) {}
+      activeDevice = null;
+    }
+  };
+
   let gpu;
   try {
     gpu = await initWebGPU(canvas);
   } catch (err) {
-    showFallback(err.message);
-    return;
+    if (alive) showFallback(err.message);
+    return { destroy, setStudioMode: () => {}, setPaused: () => {} };
+  }
+  if (!alive) {
+    try { gpu.device.destroy(); } catch (_) {}
+    return { destroy, setStudioMode: () => {}, setPaused: () => {} };
   }
   gpuRef = gpu;
+  activeDevice = gpu.device;
 
   const { device, context, format, hdrMode } = gpu;
   const statusPill = document.getElementById('status-pill');
 
   device.lost.then((info) => {
-    statusPill.textContent = `WebGPU lost: ${info.reason}`;
+    if (alive && statusPill) statusPill.textContent = `WebGPU lost: ${info.reason}`;
   });
 
   const sceneFormat = 'rgba16float';
@@ -839,10 +882,26 @@ async function main() {
       fpsFrames = 0;
     }
 
-    requestAnimationFrame(frame);
+    if (!alive) return;
+    rafId = requestAnimationFrame(frame);
   }
 
-  requestAnimationFrame(frame);
+  rafId = requestAnimationFrame(frame);
+
+  return {
+    destroy,
+    setStudioMode(mode) {
+      state.studioMode = mode;
+      if (mode === 4) state.neonEnterTime = state.elapsed;
+      updateUI();
+    },
+    setPaused(p) {
+      state.paused = p;
+    },
+  };
 }
 
-main();
+if (!window.__SNOWFLAKE_UNIFIED_SPA__) {
+  const c = document.getElementById('gpu-canvas');
+  if (c) mountLab(c);
+}
