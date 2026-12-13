@@ -40,7 +40,7 @@ export async function initWebGPU(canvas) {
   return { adapter, device, context, format, hdrMode };
 }
 
-export const SHADER_VERSION = '15';
+export const SHADER_VERSION = '16';
 
 export async function loadShaderModule(device, url) {
   const sep = url.includes('?') ? '&' : '?';
@@ -151,7 +151,7 @@ export function createBlitPipeline(device, sceneFormat) {
   return { pipeline, sampler, makeBindGroup };
 }
 
-// Generates a soft out-of-focus neon script sign texture ("Merry" in red, "Christmas" in green).
+// Generates a soft out-of-focus neon-tube sign texture ("MERRY" in red, "CHRISTMAS" in green).
 export function createNeonBackdropPipeline(device, sceneFormat) {
   const W = 1024;
   const H = 512;
@@ -164,43 +164,108 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
   ctx.fillStyle = '#03050b';
   ctx.fillRect(0, 0, W, H);
 
-  const font = 'italic 600 132px "Snell Roundhand", "Zapfino", "Brush Script MT", "Segoe Script", "Apple Chancery", cursive';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = font;
-
-  // Helper to paint an out-of-focus glowing neon tube word via layered halos + hot core.
-  function drawNeonWord(text, y, glowColor, midColor, coreColor, blurScale) {
-    // Wide ambient wall wash (no filter dependency)
-    for (const [blur, alpha] of [[78, 0.34], [46, 0.42], [26, 0.50]]) {
-      ctx.save();
-      ctx.shadowColor = glowColor;
-      ctx.shadowBlur = blur * blurScale;
-      ctx.fillStyle = midColor;
-      ctx.globalAlpha = alpha;
-      ctx.fillText(text, W * 0.5, y);
-      ctx.restore();
+  // Hand-bent monoline rounded neon-tube letter paths on normalized [0..1, 0..1] box.
+  function traceGlyph(ch, x, y, w, h) {
+    const x0 = x, xm = x + w * 0.5, x1 = x + w;
+    const y0 = y, ym = y + h * 0.5, y1 = y + h;
+    ctx.beginPath();
+    switch (ch) {
+      case 'M':
+        ctx.moveTo(x0, y1); ctx.lineTo(x0, y0);
+        ctx.lineTo(xm, y0 + h * 0.58);
+        ctx.lineTo(x1, y0); ctx.lineTo(x1, y1);
+        break;
+      case 'E':
+        ctx.moveTo(x1, y0); ctx.lineTo(x0, y0);
+        ctx.lineTo(x0, y1); ctx.lineTo(x1, y1);
+        ctx.moveTo(x0, ym); ctx.lineTo(x0 + w * 0.78, ym);
+        break;
+      case 'R':
+        ctx.moveTo(x0, y1); ctx.lineTo(x0, y0);
+        ctx.lineTo(x0 + w * 0.52, y0);
+        ctx.bezierCurveTo(x1 + w * 0.06, y0, x1 + w * 0.06, ym + h * 0.04, x0 + w * 0.52, ym + h * 0.04);
+        ctx.lineTo(x0, ym + h * 0.04);
+        ctx.moveTo(x0 + w * 0.48, ym + h * 0.04);
+        ctx.lineTo(x1, y1);
+        break;
+      case 'Y':
+        ctx.moveTo(x0, y0); ctx.lineTo(xm, ym + h * 0.02);
+        ctx.lineTo(x1, y0);
+        ctx.moveTo(xm, ym + h * 0.02); ctx.lineTo(xm, y1);
+        break;
+      case 'C':
+        ctx.moveTo(x1, y0 + h * 0.16);
+        ctx.bezierCurveTo(x0 + w * 0.72, y0 - h * 0.06, x0 - w * 0.06, y0 + h * 0.08, x0, ym);
+        ctx.bezierCurveTo(x0 - w * 0.06, y1 - h * 0.08, x0 + w * 0.72, y1 + h * 0.06, x1, y1 - h * 0.16);
+        break;
+      case 'H':
+        ctx.moveTo(x0, y0); ctx.lineTo(x0, y1);
+        ctx.moveTo(x1, y0); ctx.lineTo(x1, y1);
+        ctx.moveTo(x0, ym); ctx.lineTo(x1, ym);
+        break;
+      case 'I':
+        ctx.moveTo(xm, y0); ctx.lineTo(xm, y1);
+        break;
+      case 'S':
+        ctx.moveTo(x1 - w * 0.06, y0 + h * 0.14);
+        ctx.bezierCurveTo(x0 + w * 0.65, y0 - h * 0.08, x0 - w * 0.05, y0 + h * 0.02, x0 + w * 0.04, y0 + h * 0.28);
+        ctx.bezierCurveTo(x0 + w * 0.12, y0 + h * 0.50, x1 - w * 0.02, ym - h * 0.02, x1 - w * 0.02, y1 - h * 0.24);
+        ctx.bezierCurveTo(x1 - w * 0.02, y1 + h * 0.06, x0 + w * 0.28, y1 + h * 0.06, x0 + w * 0.02, y1 - h * 0.14);
+        break;
+      case 'T':
+        ctx.moveTo(x0, y0); ctx.lineTo(x1, y0);
+        ctx.moveTo(xm, y0); ctx.lineTo(xm, y1);
+        break;
+      case 'A':
+        ctx.moveTo(x0, y1); ctx.lineTo(xm, y0); ctx.lineTo(x1, y1);
+        ctx.moveTo(x0 + w * 0.22, y0 + h * 0.66); ctx.lineTo(x1 - w * 0.22, y0 + h * 0.66);
+        break;
+      default:
+        break;
     }
-    // Soft out-of-focus tube body
-    ctx.save();
-    if ('filter' in ctx) ctx.filter = 'blur(7px)';
-    ctx.fillStyle = midColor;
-    ctx.globalAlpha = 0.92;
-    ctx.fillText(text, W * 0.5, y);
-    ctx.restore();
-    // Defocused luminous core
-    ctx.save();
-    if ('filter' in ctx) ctx.filter = 'blur(4.5px)';
-    ctx.fillStyle = coreColor;
-    ctx.globalAlpha = 0.85;
-    ctx.fillText(text, W * 0.5, y);
-    ctx.restore();
   }
 
-  // Cheat artistically: red neon for "Merry", emerald green neon for "Christmas".
-  drawNeonWord('Merry', H * 0.34, 'rgb(255, 22, 36)', 'rgb(255, 48, 56)', 'rgb(255, 200, 205)', 1.0);
-  ctx.font = 'italic 600 124px "Snell Roundhand", "Zapfino", "Brush Script MT", "Segoe Script", "Apple Chancery", cursive';
-  drawNeonWord('Christmas', H * 0.67, 'rgb(18, 245, 96)', 'rgb(32, 235, 112)', 'rgb(205, 255, 220)', 1.0);
+  function drawNeonTubeWord(text, centerY, letterH, letterW, gap, tubeW, glowColor, midColor, coreColor) {
+    const narrow = { I: 0.42 };
+    const widths = [...text].map((ch) => letterW * (narrow[ch] ?? 1.0));
+    const totalW = widths.reduce((a, b) => a + b, 0) + gap * (text.length - 1);
+    const startX = (W - totalW) * 0.5;
+    const topY = centerY - letterH * 0.5;
+
+    function strokeAll(lw, color, alpha, blurPx = 0, shadowBlur = 0, shadowCol = '') {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = lw;
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = alpha;
+      if (shadowBlur > 0) {
+        ctx.shadowColor = shadowCol;
+        ctx.shadowBlur = shadowBlur;
+      }
+      if (blurPx > 0 && 'filter' in ctx) ctx.filter = `blur(${blurPx}px)`;
+      let cx = startX;
+      for (let i = 0; i < text.length; i++) {
+        traceGlyph(text[i], cx, topY, widths[i], letterH);
+        ctx.stroke();
+        cx += widths[i] + gap;
+      }
+      ctx.restore();
+    }
+
+    // Wide colored gas-discharge halo
+    strokeAll(tubeW * 1.9, midColor, 0.30, 0, 74, glowColor);
+    strokeAll(tubeW * 1.35, midColor, 0.44, 0, 40, glowColor);
+    strokeAll(tubeW * 1.05, midColor, 0.55, 0, 20, glowColor);
+    // Out-of-focus neon glass tube body
+    strokeAll(tubeW * 0.98, midColor, 0.92, 6.5);
+    // Soft hot inner core inside the glass tube
+    strokeAll(tubeW * 0.44, coreColor, 0.90, 4.0);
+  }
+
+  // Cheat artistically: red neon tubing for "MERRY" (larger), emerald green for "CHRISTMAS".
+  drawNeonTubeWord('MERRY', H * 0.33, 212, 134, 42, 20, 'rgb(255, 22, 36)', 'rgb(255, 42, 52)', 'rgb(255, 215, 220)');
+  drawNeonTubeWord('CHRISTMAS', H * 0.72, 122, 74, 28, 13, 'rgb(16, 248, 96)', 'rgb(28, 238, 110)', 'rgb(212, 255, 225)');
 
   const texture = device.createTexture({
     label: 'gemini_neon_sign',
@@ -260,13 +325,13 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
         let aspect = u.resolution.x / max(u.resolution.y, 1.0);
         let tex_aspect = 2.0; // 1024x512
         var uv = in.uv - vec2<f32>(0.5);
-        // Fit nicely on both widescreen 5K displays and portrait phones
+        // Fit boldly on both widescreen 5K displays and portrait phones
         if (aspect >= tex_aspect) {
-          uv.x = uv.x * (aspect / tex_aspect) * 1.18;
-          uv.y = uv.y * 1.18;
+          uv.x = uv.x * (aspect / tex_aspect) * 1.04;
+          uv.y = uv.y * 1.04;
         } else {
-          uv.x = uv.x * 1.12;
-          uv.y = uv.y * (tex_aspect / aspect) * 1.12;
+          uv.x = uv.x * 1.02;
+          uv.y = uv.y * (tex_aspect / aspect) * 1.02;
         }
         uv = uv + vec2<f32>(0.5);
 

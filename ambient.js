@@ -17,7 +17,7 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=15';
+} from './gpu.js?v=16';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { BellsPlayer } from './core/bells_synth.js?v=32';
 
