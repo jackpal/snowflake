@@ -140,14 +140,14 @@ fn cs_bake_hd(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Map [-5, +5] px into [0, 1] with 0.5 at the ice boundary.
   let r_sdf = clamp(0.5 + signed_px / 10.0, 0.0, 1.0);
 
-  // Smooth beveled thickness + subtle growth-stage terrace rings for 3D sculptural relief.
-  let bevel = smoothstep(0.0, 3.8, signed_px);
-  let core_taper = 1.0 - 0.36 * clamp(length(vec2<f32>(f32(x - n / 2), f32(y - n / 2))) / f32(n / 2), 0.0, 1.0);
-  let terrace = 0.90 + 0.10 * sin(age * 37.699);
-  let g_thick = select(0.0, clamp(bevel * core_taper * terrace, 0.10, 1.0), frozen);
+  // Smooth beveled thickness + gentle low-frequency terrace rings (avoids sub-pixel pebble shimmer).
+  let bevel = smoothstep(0.0, 4.5, signed_px);
+  let core_taper = 1.0 - 0.30 * clamp(length(vec2<f32>(f32(x - n / 2), f32(y - n / 2))) / f32(n / 2), 0.0, 1.0);
+  let terrace = 0.96 + 0.04 * sin(age * 12.566);
+  let g_thick = select(0.0, clamp(bevel * core_taper * terrace, 0.14, 1.0), frozen);
 
-  // Thin-film iridescence along growth seams and concave pockets.
-  let b_cav = select(0.0, clamp(edge_age_diff * 5.2 + (1.0 - bevel) * 0.32, 0.0, 1.0), frozen);
+  // Subtle thin-film iridescence along growth seams without high-frequency speckle.
+  let b_cav = select(0.0, clamp(edge_age_diff * 2.2 + (1.0 - bevel) * 0.25, 0.0, 1.0), frozen);
 
   textureStore(out_tex, vec2<i32>(x, y), vec4<f32>(r_sdf, g_thick, b_cav, select(0.0, age, frozen)));
 }

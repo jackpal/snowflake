@@ -18,12 +18,13 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=24';
+} from './gpu.js?v=25';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { ReiterGrower } from './reiter_grower.js?v=6';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
+const TARGET_FPS = 30; // Locked at 30 Hz across desktop and iOS for cool, steady rendering.
 
 const INITIAL_QUAT = quatNormalize(
   quatMul(quatFromAxisAngle([0, 1, 0], 0.22), quatFromAxisAngle([1, 0, 0], 0.36))
@@ -481,6 +482,7 @@ export async function mountLab(canvas, host = null) {
   const ac = new AbortController();
   let alive = true;
   let rafId = 0;
+  let frameTimer = 0;
   let activeDevice = null;
 
   if (host) {
@@ -539,6 +541,10 @@ export async function mountLab(canvas, host = null) {
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = 0;
+    }
+    if (frameTimer) {
+      clearTimeout(frameTimer);
+      frameTimer = 0;
     }
     if (state.reiterGrower) {
       state.reiterGrower.destroy();
@@ -710,7 +716,27 @@ export async function mountLab(canvas, host = null) {
     }
   }
 
+  let lastDraw = 0;
+  const frameIntervalMs = 1000 / TARGET_FPS;
+  const scheduleNext = (delayMs = 0) => {
+    if (!alive) return;
+    if (delayMs > 4) {
+      frameTimer = setTimeout(() => {
+        if (alive) rafId = requestAnimationFrame(frame);
+      }, delayMs);
+    } else {
+      rafId = requestAnimationFrame(frame);
+    }
+  };
+
   function frame(now) {
+    if (!alive) return;
+    const sinceLast = now - lastDraw;
+    if (sinceLast < frameIntervalMs - 2.0) {
+      scheduleNext(frameIntervalMs - sinceLast - 1.5);
+      return;
+    }
+    lastDraw = now;
     resize();
     const rawDt = (now - state.lastTime) * 0.001;
     state.lastTime = now;
@@ -996,7 +1022,8 @@ export async function mountLab(canvas, host = null) {
     }
 
     if (!alive) return;
-    rafId = requestAnimationFrame(frame);
+    const elapsedMs = performance.now() - now;
+    scheduleNext(Math.max(0, frameIntervalMs - elapsedMs - 2.0));
   }
 
   rafId = requestAnimationFrame(frame);

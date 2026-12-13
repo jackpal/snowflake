@@ -74,7 +74,8 @@ fn sample_hd(p: vec3<f32>) -> vec3<f32> {
 }
 
 fn calc_normal(p: vec3<f32>) -> vec3<f32> {
-  let e = 0.0032;
+  // Slightly wider tetrahedron epsilon damps sub-pixel micro-shimmer on rotating textures.
+  let e = 0.0048;
   let k = vec2<f32>(1.0, -1.0);
   return normalize(
     k.xyy * sample_hd(p + k.xyy * e).x +
