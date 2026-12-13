@@ -40,7 +40,7 @@ export async function initWebGPU(canvas) {
   return { adapter, device, context, format, hdrMode };
 }
 
-export const SHADER_VERSION = '28';
+export const SHADER_VERSION = '29';
 
 export async function loadShaderModule(device, url) {
   const sep = url.includes('?') ? '&' : '?';
@@ -149,16 +149,22 @@ export function createBlitPipeline(device, sceneFormat) {
 
 // Generates a soft out-of-focus neon-tube sign texture ("MERRY" in red, "CHRISTMAS" in green).
 export function createNeonBackdropPipeline(device, sceneFormat) {
-  const W = 1024;
-  const H = 512;
+  const INNER_W = 1024;
+  const INNER_H = 512;
+  const PAD_X = 160;
+  const PAD_Y = 160;
+  const W = INNER_W + PAD_X * 2;
+  const H = INNER_H + PAD_Y * 2;
   const c = document.createElement('canvas');
   c.width = W;
   c.height = H;
   const ctx = c.getContext('2d');
 
-  // Deep nocturnal window base
-  ctx.fillStyle = '#03050b';
+  // Pure black background so additive neon light has zero rectangular edge seam.
+  ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  ctx.translate(PAD_X, PAD_Y);
 
   // Hand-bent monoline rounded neon-tube letter paths on normalized [0..1, 0..1] box.
   function traceGlyph(ch, x, y, w, h) {
@@ -225,7 +231,7 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
     const narrow = { I: 0.42 };
     const widths = [...text].map((ch) => letterW * (narrow[ch] ?? 1.0));
     const totalW = widths.reduce((a, b) => a + b, 0) + gap * (text.length - 1);
-    const startX = (W - totalW) * 0.5;
+    const startX = (INNER_W - totalW) * 0.5;
     const topY = centerY - letterH * 0.5;
 
     function strokeAll(lw, color, alpha, blurPx = 0, shadowBlur = 0, shadowCol = '') {
@@ -260,8 +266,9 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
   }
 
   // Cheat artistically: red neon tubing for "MERRY" (larger), emerald green for "CHRISTMAS", separated vertically.
-  drawNeonTubeWord('MERRY', H * 0.28, 212, 134, 42, 20, 'rgb(255, 22, 36)', 'rgb(255, 42, 52)', 'rgb(255, 215, 220)');
-  drawNeonTubeWord('CHRISTMAS', H * 0.77, 122, 74, 28, 13, 'rgb(16, 248, 96)', 'rgb(28, 238, 110)', 'rgb(212, 255, 225)');
+  drawNeonTubeWord('MERRY', INNER_H * 0.28, 212, 134, 42, 20, 'rgb(255, 22, 36)', 'rgb(255, 42, 52)', 'rgb(255, 215, 220)');
+  drawNeonTubeWord('CHRISTMAS', INNER_H * 0.77, 122, 74, 28, 13, 'rgb(16, 248, 96)', 'rgb(28, 238, 110)', 'rgb(212, 255, 225)');
+  ctx.restore();
 
   const texture = device.createTexture({
     label: 'gemini_neon_sign',
@@ -368,25 +375,25 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
       @fragment
       fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let aspect = u.resolution.x / max(u.resolution.y, 1.0);
-        let tex_aspect = 2.0; // 1024x512
-        var uv = in.uv - vec2<f32>(0.5);
-        // Fit boldly on both widescreen 5K displays and portrait phones
-        if (aspect >= tex_aspect) {
-          uv.x = uv.x * (aspect / tex_aspect) * 1.04;
-          uv.y = uv.y * 1.04;
+        // Map screen space so the inner 1024x512 letters fit boldly, while the 160px glow margin overflows freely.
+        let inner_aspect = 2.0; // 1024x512
+        let pad_scale = vec2<f32>(1024.0 / 1344.0, 512.0 / 832.0);
+        var iuv = in.uv - vec2<f32>(0.5);
+        if (aspect >= inner_aspect) {
+          iuv.x = iuv.x * (aspect / inner_aspect) * 1.04;
+          iuv.y = iuv.y * 1.04;
         } else {
-          uv.x = uv.x * 1.02;
-          uv.y = uv.y * (tex_aspect / aspect) * 1.02;
+          iuv.x = iuv.x * 1.04;
+          iuv.y = iuv.y * (inner_aspect / aspect) * 1.04;
         }
-        uv = uv + vec2<f32>(0.5);
+        let inner_uv = iuv + vec2<f32>(0.5);
+        let tex_uv = iuv * pad_scale + vec2<f32>(0.5);
 
-        // Single bilinear tap with tight border mask (zero edge smear) + smooth analytical halos in all directions.
-        let edge_fade = smoothstep(0.0, 0.015, uv.x) * smoothstep(1.0, 0.985, uv.x)
-                      * smoothstep(0.0, 0.02, uv.y) * smoothstep(1.0, 0.98, uv.y);
-        var sign_rgb = textureSampleLevel(neon_tex, neon_samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * edge_fade;
+        // Single bilinear tap — 160px pure-black glow margin guarantees zero rectangle edge or clamp smear.
+        var sign_rgb = textureSampleLevel(neon_tex, neon_samp, clamp(tex_uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
 
-        // Apply per-letter flicker-on startup sequence when entering Gemini Neon.
-        let warmup = sign_warmup_mask(uv, u.neon_age);
+        // Apply per-letter flicker-on startup sequence using inner 1024x512 coordinates.
+        let warmup = sign_warmup_mask(inner_uv, u.neon_age);
 
         // Gentle, independent neon tube breathing + rare soft transformer dips (never harsh strobing).
         let t = u.time_phase;
@@ -397,17 +404,9 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
         let r_hum = clamp(r_base * r_dip, 0.72, 1.06);
         let g_hum = clamp(g_base * g_dip, 0.74, 1.06);
         let pulse = 1.0 + u.bell_pulse * 0.25;
-        let vig = 1.0 - smoothstep(0.25, 0.95, length(in.uv - vec2<f32>(0.5)) * 1.45);
-        let base = vec3<f32>(0.008, 0.012, 0.024) + vec3<f32>(0.014, 0.010, 0.016) * vig * smoothstep(0.0, 2.2, u.neon_age);
-        // Elliptical soft neon wall halos centered on MERRY (y=0.28) and CHRISTMAS (y=0.77).
-        let d_merry = (uv - vec2<f32>(0.5, 0.28)) * vec2<f32>(1.55, 2.6);
-        let d_xmas  = (uv - vec2<f32>(0.5, 0.77)) * vec2<f32>(1.15, 2.8);
-        let merry_on = smoothstep(0.20, 1.15, u.neon_age);
-        let xmas_on  = smoothstep(1.30, 2.30, u.neon_age);
-        let halo_r = vec3<f32>(0.34, 0.032, 0.042) * exp(-dot(d_merry, d_merry) * 1.85) * r_hum * merry_on;
-        let halo_g = vec3<f32>(0.028, 0.30, 0.088) * exp(-dot(d_xmas, d_xmas) * 1.75) * g_hum * xmas_on;
+        let base = vec3<f32>(0.008, 0.012, 0.024);
         sign_rgb = vec3<f32>(sign_rgb.r * r_hum, sign_rgb.g * g_hum, sign_rgb.b * mix(r_hum, g_hum, 0.5)) * (0.94 * pulse * warmup);
-        return vec4<f32>(base + (halo_r + halo_g) * pulse + sign_rgb * vec3<f32>(1.15, 1.05, 1.05), 1.0);
+        return vec4<f32>(base + sign_rgb * vec3<f32>(1.15, 1.05, 1.05), 1.0);
       }
     `,
   });
