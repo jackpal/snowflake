@@ -21,6 +21,7 @@ export function noteToMidi(note) {
 export const CAROLS = [
   {
     title: 'Carol of the Bells',
+    meter: 3,
     bpm: 162,
     melody: [
       ['Bb5', 1], ['A5', 0.5], ['Bb5', 0.5], ['G5', 1],
@@ -48,6 +49,7 @@ export const CAROLS = [
   },
   {
     title: 'Jingle Bells',
+    meter: 4,
     bpm: 128,
     melody: [
       ['E5', 1], ['E5', 1], ['E5', 2],
@@ -72,6 +74,7 @@ export const CAROLS = [
   },
   {
     title: 'Silent Night',
+    meter: 3,
     bpm: 92,
     melody: [
       ['G5', 1.5], ['A5', 0.5], ['G5', 1], ['E5', 3],
@@ -95,6 +98,7 @@ export const CAROLS = [
   },
   {
     title: 'We Wish You a Merry Christmas',
+    meter: 3,
     bpm: 138,
     melody: [
       ['G4', 1], ['C5', 1], ['C5', 0.5], ['D5', 0.5], ['C5', 0.5], ['B4', 0.5],
@@ -116,6 +120,7 @@ export const CAROLS = [
   },
   {
     title: 'Deck the Halls',
+    meter: 4,
     bpm: 132,
     melody: [
       ['G5', 1.5], ['F5', 0.5], ['E5', 1], ['D5', 1],
@@ -144,6 +149,7 @@ export const CAROLS = [
   },
   {
     title: 'O Christmas Tree',
+    meter: 3,
     bpm: 112,
     melody: [
       ['C5', 1], ['F5', 0.75], ['F5', 0.25], ['F5', 1], ['G5', 1],
@@ -169,6 +175,7 @@ export const CAROLS = [
   },
   {
     title: 'Joy to the World',
+    meter: 4,
     // Melody uses 2 beats per quarter-note; 192 => 96 qpm (traditional hymn tempo)
     bpm: 192,
     melody: [
@@ -190,6 +197,7 @@ export const CAROLS = [
   },
   {
     title: 'O Come, All Ye Faithful',
+    meter: 4,
     // Melody uses 2 beats per quarter-note; 204 => 102 qpm (traditional hymn tempo)
     bpm: 204,
     melody: [
@@ -211,6 +219,7 @@ export const CAROLS = [
   },
   {
     title: 'God Rest Ye Merry, Gentlemen',
+    meter: 4,
     bpm: 136,
     melody: [
       ['E4', 1], ['E4', 1], ['B4', 1], ['B4', 1], ['A4', 1], ['G4', 1], ['F#4', 1], ['E4', 1],
@@ -231,6 +240,7 @@ export const CAROLS = [
   },
   {
     title: 'Hark! The Herald Angels Sing',
+    meter: 4,
     bpm: 114,
     melody: [
       ['G4', 1], ['C5', 1], ['C5', 1.5], ['B4', 0.5], ['C5', 1], ['E5', 1], ['E5', 1], ['D5', 1],
@@ -252,6 +262,7 @@ export const CAROLS = [
   },
   {
     title: 'Greensleeves (What Child Is This)',
+    meter: 3,
     bpm: 118,
     melody: [
       ['A4', 1], ['C5', 2], ['D5', 1], ['E5', 1.5], ['F5', 0.5], ['E5', 1],
@@ -280,6 +291,7 @@ export const CAROLS = [
   },
   {
     title: 'The First Noel',
+    meter: 3,
     bpm: 104,
     melody: [
       ['E5', 0.5], ['D5', 0.5], ['C5', 1.5], ['D5', 0.5], ['E5', 0.5], ['F5', 0.5], ['G5', 2],

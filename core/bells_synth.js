@@ -3,7 +3,7 @@
  * Zero external audio assets; 100% static-site / GitHub Pages compatible.
  */
 
-import { CAROLS, noteToMidi } from './carols.js?v=29';
+import { CAROLS, noteToMidi } from './carols.js?v=31';
 
 function midiToFreq(midi) {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -35,6 +35,7 @@ export class BellsPlayer {
     this.schedTimer = null;
 
     this.melodyIdx = 0;
+    this.melodyBeatPos = 0;
     this.melodyNextTime = 0;
     this.bassIdx = 0;
     this.bassNextTime = 0;
@@ -107,10 +108,24 @@ export class BellsPlayer {
   _startTrack(now) {
     const carol = this._currentCarol();
     this.melodyIdx = 0;
+    this.melodyBeatPos = 0;
     this.bassIdx = 0;
     this.melodyNextTime = now + 0.15;
     this.bassNextTime = now + 0.15;
     if (this.onTrackChange) this.onTrackChange(carol.title);
+  }
+
+  _metricVelocity(beatPos, meter, midi) {
+    const m = meter || 4;
+    const inBar = ((beatPos % m) + m) % m;
+    const frac = inBar - Math.floor(inBar);
+    let vel = 0.62;
+    if (inBar < 0.08) vel = 0.88;                           // strong downbeat
+    else if (m === 4 && Math.abs(inBar - 2.0) < 0.08) vel = 0.74; // secondary beat 3
+    else if (frac < 0.08) vel = 0.64;                       // regular beat
+    else vel = 0.54;                                        // lighter off-beat / passing note
+    if (midi >= 79) vel += 0.05;                            // subtle lift on high phrase peaks
+    return Math.min(0.95, vel + (Math.random() - 0.5) * 0.04);
   }
 
   setVoice(voice) {
@@ -328,9 +343,22 @@ export class BellsPlayer {
       const dur = beats * secPerBeat;
       const midi = noteToMidi(note);
       if (midi !== null) {
-        this._strikeBell(midi, this.melodyNextTime, dur, 0.65 + Math.random() * 0.14, false);
+        const vel = this._metricVelocity(this.melodyBeatPos, carol.meter, midi);
+        this._strikeBell(midi, this.melodyNextTime, dur, vel, false);
+        // Gentle xylophone decrescendo roll on long held notes (> 1.45s) so pitch stays alive
+        if (this.voice === 'xylophone' && dur > 1.45) {
+          const stepSec = Math.max(0.42, Math.min(0.65, secPerBeat));
+          let tRoll = this.melodyNextTime + stepSec;
+          let decayMul = 0.58;
+          while (tRoll < this.melodyNextTime + dur - 0.25 && decayMul > 0.22) {
+            this._strikeBell(midi, tRoll, stepSec, vel * decayMul, false);
+            tRoll += stepSec;
+            decayMul *= 0.76;
+          }
+        }
       }
       this.melodyNextTime += dur;
+      this.melodyBeatPos += beats;
     }
 
     if (Array.isArray(carol.bass)) {
@@ -339,7 +367,20 @@ export class BellsPlayer {
         const dur = beats * secPerBeat;
         const midi = noteToMidi(note);
         if (midi !== null) {
-          this._strikeBell(midi, this.bassNextTime, dur, 0.55, true);
+          if (this.voice === 'xylophone' && beats >= 2.0) {
+            // Music-box broken-chord arpeggio (root -> fifth -> octave -> fifth) — zero chord clash!
+            const pattern = [0, 7, 12, 7];
+            const stepBeats = beats >= 6 ? 1.0 : (beats >= 4 ? 1.0 : 0.75);
+            const nSteps = Math.max(2, Math.floor(beats / stepBeats));
+            const stepDur = dur / nSteps;
+            for (let k = 0; k < nSteps; k++) {
+              const arpMidi = midi + pattern[k % pattern.length];
+              const arpVel = k === 0 ? 0.50 : (0.30 + (k % 2 === 0 ? 0.06 : 0.0));
+              this._strikeBell(arpMidi, this.bassNextTime + k * stepDur, stepDur, arpVel, true);
+            }
+          } else {
+            this._strikeBell(midi, this.bassNextTime, dur, 0.55, true);
+          }
         }
         this.bassNextTime += dur;
       }
