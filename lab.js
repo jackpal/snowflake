@@ -21,7 +21,7 @@ import {
 } from './gpu.js?v=24';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
-import { ReiterGrower } from './reiter_grower.js?v=5';
+import { ReiterGrower } from './reiter_grower.js?v=6';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 
@@ -196,10 +196,11 @@ function cycleShape(delta) {
 
 function growNewReiter() {
   state.reiterWantNew = true;
-  state.reiterGrowingLabel = 'Growing 0/640 steps…';
   if (state.reiterGrower && !state.reiterGrower.active) {
-    state.reiterGrower.beginJob(640);
+    state.reiterGrower.beginJob();
   }
+  const total = state.reiterGrower?.active?.totalSteps || 480;
+  state.reiterGrowingLabel = `Growing 0/${total} steps…`;
   updateUI();
 }
 

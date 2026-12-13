@@ -8,6 +8,7 @@ const CLOUD_RECIPES = [
   {
     code: 'P1f-L',
     name: 'Live Fernlike Dendrite',
+    steps: 640,
     stages: [
       { frac: 0.25, beta: 0.56, gamma: 0.0012, alpha: 1.00 },
       { frac: 0.50, beta: 0.54, gamma: 0.0008, alpha: 1.02 },
@@ -17,6 +18,7 @@ const CLOUD_RECIPES = [
   {
     code: 'P1e-L',
     name: 'Live Sectored Star',
+    steps: 500,
     stages: [
       { frac: 0.28, beta: 0.64, gamma: 0.0045, alpha: 0.98 },
       { frac: 0.44, beta: 0.56, gamma: 0.0010, alpha: 1.02 },
@@ -26,6 +28,7 @@ const CLOUD_RECIPES = [
   {
     code: 'P1d-L',
     name: 'Live Hollow Lace Star',
+    steps: 620,
     stages: [
       { frac: 0.30, beta: 0.60, gamma: 0.0018, alpha: 1.00 },
       { frac: 0.45, beta: 0.53, gamma: 0.0007, alpha: 1.02 },
@@ -36,6 +39,7 @@ const CLOUD_RECIPES = [
     code: 'P1b-L',
     name: 'Live Stellar Plate',
     isPlate: true,
+    steps: 420,
     stages: [
       { frac: 0.38, beta: 0.68, gamma: 0.0100, alpha: 0.96 },
       { frac: 0.34, beta: 0.58, gamma: 0.0025, alpha: 1.00 },
@@ -46,6 +50,7 @@ const CLOUD_RECIPES = [
     code: 'P1a-L',
     name: 'Live Hexagonal Plate',
     isPlate: true,
+    steps: 320,
     stages: [
       { frac: 0.40, beta: 0.80, gamma: 0.0240, alpha: 0.62 },
       { frac: 0.35, beta: 0.78, gamma: 0.0200, alpha: 0.58 },
@@ -56,6 +61,7 @@ const CLOUD_RECIPES = [
     code: 'P1c-L',
     name: 'Live Sectored Plate',
     isPlate: true,
+    steps: 380,
     stages: [
       { frac: 0.34, beta: 0.74, gamma: 0.0160, alpha: 0.72 },
       { frac: 0.36, beta: 0.62, gamma: 0.0040, alpha: 0.92 },
@@ -66,6 +72,7 @@ const CLOUD_RECIPES = [
     code: 'P1b-H',
     name: 'Live Hollow Terraced Plate',
     isPlate: true,
+    steps: 380,
     stages: [
       { frac: 0.32, beta: 0.78, gamma: 0.0220, alpha: 0.62 },
       { frac: 0.36, beta: 0.54, gamma: 0.0014, alpha: 1.00 },
@@ -164,6 +171,7 @@ export class ReiterGrower {
       code: base.code,
       name: base.name,
       isPlate: !!base.isPlate,
+      steps: base.steps || 640,
       stages: base.stages.map((st) => ({
         frac: st.frac,
         beta: Math.max(0.32, Math.min(0.90, jitter(st.beta, 0.04))),
@@ -184,8 +192,9 @@ export class ReiterGrower {
   }
 
   /** Begin growing a brand-new unique Reiter crystal in the background (non-blocking). */
-  beginJob(totalSteps = 640) {
+  beginJob(totalSteps = null) {
     const recipe = this._pickRecipe();
+    const resolvedSteps = totalSteps || Math.round(recipe.steps * (this.gridSize / 256));
     const seed = (Math.random() * 0xffffffff) >>> 0;
     const beta0 = recipe.stages[0].beta;
     this.initArr.fill(beta0);
@@ -202,7 +211,7 @@ export class ReiterGrower {
       recipe,
       seed,
       step: 0,
-      totalSteps,
+      totalSteps: resolvedSteps,
       parity: 0,
     };
   }
