@@ -417,10 +417,229 @@ function bindUI() {
   bumpIdleChrome();
 }
 
+function startFallback2D(canvas, reason) {
+  const fb = document.getElementById('fallback');
+  if (fb) fb.classList.add('hidden');
+  const studioBtn = document.getElementById('btn-studio');
+  if (studioBtn) studioBtn.style.display = 'none';
+  const heroMeta = document.getElementById('hero-meta');
+  if (heroMeta) {
+    heroMeta.textContent = '2D mode · 3D ice requires WebGPU (Chrome 113+, Safari 26+, Firefox 141+)';
+  }
+  const statusPill = document.getElementById('status-pill');
+  if (statusPill) {
+    statusPill.textContent = 'Canvas 2D';
+    statusPill.title = reason || 'WebGPU unavailable';
+  }
+
+  // Replace the canvas so any partial WebGPU context acquisition never blocks 2D rendering.
+  const c2d = document.createElement('canvas');
+  c2d.id = 'gpu-canvas';
+  c2d.style.cssText = canvas.style.cssText;
+  canvas.parentNode.replaceChild(c2d, canvas);
+  const ctx = c2d.getContext('2d');
+  if (!ctx) {
+    if (fb) fb.classList.remove('hidden');
+    const msg = document.getElementById('fallback-msg');
+    if (msg) msg.textContent = reason || 'WebGPU is unavailable on this browser.';
+    return;
+  }
+
+  // Warm Christmas garland bokeh lights along two crossed U-shaped garlands (W shape), no white.
+  const lightPalette = [
+    [255, 72, 52],   // warm red
+    [255, 178, 56],  // amber gold
+    [64, 210, 108],  // emerald
+    [255, 118, 42],  // tangerine
+    [92, 150, 255],  // sapphire
+  ];
+  const lights = [];
+  for (let g = 0; g < 2; g++) {
+    const count = 14;
+    for (let i = 0; i < count; i++) {
+      const t = i / (count - 1);
+      const x = g === 0 ? 0.04 + t * 0.56 : 0.40 + t * 0.56;
+      const u = t * 2 - 1;
+      const y = 0.08 + (1 - u * u) * 0.24 + (g === 1 ? 0.02 : 0);
+      lights.push({
+        x, y,
+        r: 0.032 + Math.random() * 0.012,
+        color: lightPalette[(i + g * 2) % lightPalette.length],
+        phase: Math.random() * Math.PI * 2,
+        speed: 0.55 + Math.random() * 0.75,
+      });
+    }
+  }
+
+  // Five sparse matte glass ornaments in classic Christmas colors (no fake specular dot).
+  const ornaments = [
+    { x: 0.14, y: 0.26, r: 0.085, color: [168, 26, 34] },   // red
+    { x: 0.34, y: 0.52, r: 0.062, color: [24, 96, 52] },    // green
+    { x: 0.56, y: 0.30, r: 0.095, color: [188, 146, 52] },  // gold
+    { x: 0.74, y: 0.56, r: 0.072, color: [26, 52, 128] },   // dark blue
+    { x: 0.88, y: 0.32, r: 0.055, color: [168, 178, 196] }, // silver
+  ];
+
+  // Procedural 6-fold 2D snowflakes: stellar dendrites, ferns, and beveled plates.
+  const flakes = [];
+  const makeFlake = (init = false) => {
+    const depth = 0.35 + Math.random() * 0.65;
+    return {
+      x: Math.random(),
+      y: init ? Math.random() * 1.15 - 0.1 : -0.12 - Math.random() * 0.12,
+      size: 16 + depth * 46,
+      depth,
+      fallSpeed: 0.012 + depth * 0.026,
+      vx: (Math.random() * 2 - 1) * 0.012,
+      swayAmp: 0.012 + Math.random() * 0.024,
+      swayFreq: 0.18 + Math.random() * 0.22,
+      phase: Math.random() * Math.PI * 2,
+      angle: Math.random() * Math.PI * 2,
+      spin: (Math.random() < 0.5 ? 1 : -1) * (0.06 + Math.random() * 0.12),
+      kind: Math.floor(Math.random() * 3), // 0 = dendrite, 1 = fern, 2 = sectored plate
+      branches: 2 + Math.floor(Math.random() * 3),
+    };
+  };
+  for (let i = 0; i < 18; i++) flakes.push(makeFlake(true));
+
+  function drawFlake(f, w, h, pulse) {
+    const s = f.size * Math.min(1.0, Math.min(w, h) / 720 * 0.95 + 0.35);
+    const alpha = (0.28 + f.depth * 0.52) * (1 + pulse * 0.22);
+    ctx.save();
+    ctx.translate(f.x * w, f.y * h);
+    ctx.rotate(f.angle);
+    ctx.strokeStyle = `rgba(218, 236, 255, ${Math.min(0.95, alpha).toFixed(3)})`;
+    ctx.fillStyle = `rgba(195, 224, 255, ${(alpha * 0.18).toFixed(3)})`;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.max(0.8, s * (f.kind === 2 ? 0.045 : 0.036));
+
+    for (let arm = 0; arm < 6; arm++) {
+      ctx.save();
+      ctx.rotate((arm * Math.PI) / 3);
+      if (f.kind === 2) {
+        // Sectored hexagonal plate
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(s * 0.72, -s * 0.18);
+        ctx.lineTo(s * 0.96, 0);
+        ctx.lineTo(s * 0.72, s * 0.18);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        // Main stem
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(0, -s);
+        ctx.stroke();
+        // Side branches
+        const steps = f.kind === 1 ? f.branches + 2 : f.branches + 1;
+        for (let b = 1; b <= steps; b++) {
+          const frac = 0.22 + (b / (steps + 0.6)) * 0.66;
+          const by = -s * frac;
+          const blen = s * (f.kind === 1 ? 0.34 : 0.42) * (1.08 - frac * 0.72);
+          ctx.beginPath();
+          ctx.moveTo(0, by);
+          ctx.lineTo(-blen * 0.86, by - blen * 0.5);
+          ctx.moveTo(0, by);
+          ctx.lineTo(blen * 0.86, by - blen * 0.5);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  let last = performance.now();
+  let elapsed = 0;
+  function render2D(now) {
+    const dt = Math.min(Math.max((now - last) * 0.001, 0), 0.1);
+    last = now;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.floor(c2d.clientWidth * dpr));
+    const h = Math.max(1, Math.floor(c2d.clientHeight * dpr));
+    if (c2d.width !== w || c2d.height !== h) {
+      c2d.width = w;
+      c2d.height = h;
+    }
+
+    state.bellPulse *= Math.exp(-dt * 4.2);
+    if (state.bellPulse < 0.002) state.bellPulse = 0;
+    if (!state.paused) elapsed += dt;
+
+    // Deep winter midnight gradient
+    const bg = ctx.createRadialGradient(w * 0.5, h * 0.38, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
+    bg.addColorStop(0, '#101c30');
+    bg.addColorStop(0.6, '#08101e');
+    bg.addColorStop(1, '#03060d');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    // Soft glass ornaments
+    const minDim = Math.min(w, h);
+    for (const o of ornaments) {
+      const ox = o.x * w;
+      const oy = o.y * h;
+      const or = o.r * minDim;
+      const g = ctx.createRadialGradient(ox, oy, or * 0.08, ox, oy, or);
+      g.addColorStop(0, `rgba(${o.color[0]}, ${o.color[1]}, ${o.color[2]}, 0.30)`);
+      g.addColorStop(0.68, `rgba(${o.color[0]}, ${o.color[1]}, ${o.color[2]}, 0.16)`);
+      g.addColorStop(1, `rgba(${o.color[0]}, ${o.color[1]}, ${o.color[2]}, 0)`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(ox, oy, or, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Softly blinking W-garland bokeh lights (fade all the way to off)
+    for (const l of lights) {
+      const wave = 0.5 + 0.5 * Math.sin(elapsed * l.speed + l.phase);
+      const on = Math.max(0, (wave - 0.18) / 0.82);
+      const intensity = on * on * (0.48 + state.bellPulse * 0.28);
+      if (intensity < 0.02) continue;
+      const lx = l.x * w;
+      const ly = l.y * h;
+      const lr = l.r * minDim;
+      const g = ctx.createRadialGradient(lx, ly, 0, lx, ly, lr);
+      g.addColorStop(0, `rgba(${l.color[0]}, ${l.color[1]}, ${l.color[2]}, ${intensity.toFixed(3)})`);
+      g.addColorStop(0.55, `rgba(${l.color[0]}, ${l.color[1]}, ${l.color[2]}, ${(intensity * 0.45).toFixed(3)})`);
+      g.addColorStop(1, `rgba(${l.color[0]}, ${l.color[1]}, ${l.color[2]}, 0)`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Drifting 2D snowflakes
+    for (const f of flakes) {
+      if (!state.paused) {
+        f.y += f.fallSpeed * dt;
+        f.x += (f.vx + Math.sin(elapsed * f.swayFreq + f.phase) * f.swayAmp) * dt;
+        f.angle += f.spin * dt;
+        if (f.x < -0.1) f.x = 1.1;
+        else if (f.x > 1.1) f.x = -0.1;
+        if (f.y > 1.14) Object.assign(f, makeFlake(false));
+      }
+      drawFlake(f, w, h, state.bellPulse);
+    }
+
+    requestAnimationFrame(render2D);
+  }
+  requestAnimationFrame(render2D);
+}
+
 async function main() {
   bindUI();
   startDevChannels();
   requestWakeLock();
+
+  const canvas = document.getElementById('gpu-canvas');
+  const forceFallback = new URLSearchParams(window.location.search).get('fallback') === '1';
+  if (forceFallback || !navigator.gpu) {
+    startFallback2D(canvas, forceFallback ? 'Previewing 2D fallback mode.' : 'WebGPU is unavailable in this browser.');
+    return;
+  }
 
   // Fetch atlas manifest in parallel with WebGPU init and shader loads to cut startup waterfall.
   const manifestPromise = fetch('./assets/hires/manifest.json')
@@ -430,12 +649,11 @@ async function main() {
       return null;
     });
 
-  const canvas = document.getElementById('gpu-canvas');
   let gpu;
   try {
     gpu = await initWebGPU(canvas);
   } catch (err) {
-    showFallback(err.message);
+    startFallback2D(canvas, err.message);
     return;
   }
 
