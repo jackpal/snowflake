@@ -1626,8 +1626,28 @@ async function startWebGPU3D(canvas, myGen) {
           slot.quat = quatNormalize(quatMul(dqSym, quatMul(slot.quat, dqTumble)));
           const visR = projectedRadius(slot.scale);
           const sideLimit = aspect + visR * 0.98;
-          if (slot.x > sideLimit) slot.x = -sideLimit;
-          else if (slot.x < -sideLimit) slot.x = sideLimit;
+          if (visR >= aspect * 1.05) {
+            // Oversized flake (clipped on both sides on portrait phones): softly recenter instead of wrapping.
+            const maxX = Math.max(0.22, aspect * 0.55);
+            if (slot.x > maxX) {
+              slot.x = maxX;
+              slot.vx = -Math.abs(slot.vx);
+              slot.flingVx = Math.min(slot.flingVx, 0);
+            } else if (slot.x < -maxX) {
+              slot.x = -maxX;
+              slot.vx = Math.abs(slot.vx);
+              slot.flingVx = Math.max(slot.flingVx, 0);
+            }
+          } else {
+            const netVx = slot.vx + slot.flingVx;
+            if (slot.x > sideLimit && netVx >= 0) {
+              slot.x = -sideLimit + 0.04;
+            } else if (slot.x < -sideLimit && netVx <= 0) {
+              slot.x = sideLimit - 0.04;
+            } else if (Math.abs(slot.x) > sideLimit + 0.25) {
+              slot.x = slot.x > 0 ? sideLimit : -sideLimit;
+            }
+          }
           const bottomLimit = -(1.0 + visR * 0.96);
           if (slot.y < bottomLimit) {
             resetSlotPose(slot, aspect, false);
