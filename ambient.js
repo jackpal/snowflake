@@ -496,40 +496,50 @@ function startFallback2D(canvas, reason) {
     { x: 0.88, y: 0.32, r: 0.055, color: [168, 178, 196] }, // silver
   ];
 
-  // Procedural 6-fold 2D snowflakes: background flakes + 2 giant intricate hero flakes.
+  // Procedural 6-fold 2D snowflakes: 14 small/medium + 3 large companions + 1 giant screen-filling hero.
   const flakes = [];
-  const makeFlake = (init = false, isHero = false) => {
-    const depth = isHero ? 0.95 : (0.30 + Math.random() * 0.70);
+  const makeFlake = (init = false, tier = 'bg') => {
+    const isHero = tier === 'hero';
+    const isLarge = tier === 'large';
+    const depth = isHero ? 1.0 : (isLarge ? 0.78 : (0.28 + Math.random() * 0.56));
+    const size = isHero
+      ? (380 + Math.random() * 140)
+      : (isLarge ? (135 + Math.random() * 75) : (24 + depth * 56));
+    const yMargin = isHero ? 0.68 : (isLarge ? 0.36 : 0.14);
     return {
+      tier,
       isHero,
-      x: isHero ? (0.28 + Math.random() * 0.44) : Math.random(),
-      y: init ? Math.random() * 1.15 - 0.1 : (isHero ? -0.34 - Math.random() * 0.12 : -0.14 - Math.random() * 0.12),
-      size: isHero ? (155 + Math.random() * 85) : (20 + depth * 68),
+      x: isHero ? (0.34 + Math.random() * 0.32) : Math.random(),
+      y: init ? Math.random() * (1 + yMargin * 2) - yMargin : -yMargin - Math.random() * 0.12,
+      size,
       depth,
-      fallSpeed: isHero ? (0.011 + Math.random() * 0.008) : (0.012 + depth * 0.026),
-      vx: isHero ? ((Math.random() * 2 - 1) * 0.006) : ((Math.random() * 2 - 1) * 0.012),
-      swayAmp: isHero ? (0.010 + Math.random() * 0.012) : (0.012 + Math.random() * 0.024),
-      swayFreq: isHero ? (0.10 + Math.random() * 0.08) : (0.18 + Math.random() * 0.22),
+      fallSpeed: isHero ? (0.008 + Math.random() * 0.005) : (isLarge ? (0.011 + Math.random() * 0.008) : (0.012 + depth * 0.026)),
+      vx: isHero ? ((Math.random() * 2 - 1) * 0.005) : ((Math.random() * 2 - 1) * 0.012),
+      swayAmp: isHero ? (0.008 + Math.random() * 0.009) : (0.012 + Math.random() * 0.024),
+      swayFreq: isHero ? (0.08 + Math.random() * 0.06) : (0.18 + Math.random() * 0.22),
       phase: Math.random() * Math.PI * 2,
       angle: Math.random() * Math.PI * 2,
-      spin: (Math.random() < 0.5 ? 1 : -1) * (isHero ? (0.03 + Math.random() * 0.04) : (0.06 + Math.random() * 0.12)),
-      kind: isHero ? Math.floor(Math.random() * 2) : Math.floor(Math.random() * 3), // hero always dendrite/fern
-      branches: isHero ? (4 + Math.floor(Math.random() * 2)) : (2 + Math.floor(Math.random() * 3)),
+      spin: (Math.random() < 0.5 ? 1 : -1) * (isHero ? (0.018 + Math.random() * 0.022) : (isLarge ? (0.03 + Math.random() * 0.04) : (0.06 + Math.random() * 0.12))),
+      kind: (isHero || isLarge) ? Math.floor(Math.random() * 2) : Math.floor(Math.random() * 3),
+      branches: isHero ? (5 + Math.floor(Math.random() * 2)) : (isLarge ? 4 : (2 + Math.floor(Math.random() * 3))),
+      yMargin,
     };
   };
-  for (let i = 0; i < 16; i++) flakes.push(makeFlake(true, false));
-  for (let i = 0; i < 2; i++) flakes.push(makeFlake(true, true));
+  for (let i = 0; i < 14; i++) flakes.push(makeFlake(true, 'bg'));
+  for (let i = 0; i < 3; i++) flakes.push(makeFlake(true, 'large'));
+  flakes.push(makeFlake(true, 'hero'));
 
   function drawFlake(f, w, h, pulse) {
-    const s = f.size * Math.min(1.15, Math.min(w, h) / 720 * 0.95 + 0.35);
-    const alpha = (f.isHero ? 0.62 : (0.28 + f.depth * 0.52)) * (1 + pulse * 0.22);
+    const scaleFactor = Math.min(w, h) / 760;
+    const s = f.size * (f.isHero ? Math.max(0.45, Math.min(1.45, scaleFactor * 0.92)) : Math.min(1.25, scaleFactor * 0.95 + 0.32));
+    const alpha = (f.isHero ? 0.58 : (f.tier === 'large' ? 0.48 : (0.28 + f.depth * 0.50))) * (1 + pulse * 0.20);
     ctx.save();
     ctx.translate(f.x * w, f.y * h);
     ctx.rotate(f.angle);
     ctx.strokeStyle = `rgba(218, 236, 255, ${Math.min(0.95, alpha).toFixed(3)})`;
-    ctx.fillStyle = `rgba(195, 224, 255, ${(alpha * (f.isHero ? 0.14 : 0.18)).toFixed(3)})`;
+    ctx.fillStyle = `rgba(195, 224, 255, ${(alpha * (f.isHero ? 0.11 : 0.16)).toFixed(3)})`;
     ctx.lineCap = 'round';
-    ctx.lineWidth = Math.max(0.8, s * (f.isHero ? 0.020 : (f.kind === 2 ? 0.045 : 0.036)));
+    ctx.lineWidth = Math.max(0.8, s * (f.isHero ? 0.008 : (f.tier === 'large' ? 0.016 : (f.kind === 2 ? 0.045 : 0.036))));
 
     for (let arm = 0; arm < 6; arm++) {
       ctx.save();
@@ -550,29 +560,33 @@ function startFallback2D(canvas, reason) {
         ctx.moveTo(0, 0);
         ctx.lineTo(0, -s);
         ctx.stroke();
-        // Side branches (plus subtle secondary fernlets on giant hero flakes)
+        // Primary side branches + secondary/tertiary fernlets on large/hero crystals
         const steps = f.kind === 1 ? f.branches + 2 : f.branches + 1;
         for (let b = 1; b <= steps; b++) {
-          const frac = 0.20 + (b / (steps + 0.5)) * 0.68;
+          const frac = 0.18 + (b / (steps + 0.5)) * 0.72;
           const by = -s * frac;
-          const blen = s * (f.kind === 1 ? 0.36 : 0.42) * (1.08 - frac * 0.72);
+          const blen = s * (f.kind === 1 ? 0.36 : 0.42) * (1.08 - frac * 0.70);
           ctx.beginPath();
           ctx.moveTo(0, by);
           ctx.lineTo(-blen * 0.86, by - blen * 0.5);
           ctx.moveTo(0, by);
           ctx.lineTo(blen * 0.86, by - blen * 0.5);
           ctx.stroke();
-          if (f.isHero && blen > s * 0.11) {
-            const sub = blen * 0.36;
-            for (const dir of [-1, 1]) {
-              const sx = dir * blen * 0.46 * 0.86;
-              const sy = by - blen * 0.46 * 0.5;
-              ctx.beginPath();
-              ctx.moveTo(sx, sy);
-              ctx.lineTo(sx + dir * sub * 0.3, sy - sub * 0.88);
-              ctx.moveTo(sx, sy);
-              ctx.lineTo(sx + dir * sub * 0.85, sy - sub * 0.2);
-              ctx.stroke();
+          if ((f.isHero || f.tier === 'large') && blen > s * 0.10) {
+            const subCount = f.isHero ? 3 : 1;
+            for (let k = 1; k <= subCount; k++) {
+              const sf = f.isHero ? (0.28 + k * 0.21) : 0.48;
+              const sub = blen * (f.isHero ? (0.40 - k * 0.06) : 0.36);
+              for (const dir of [-1, 1]) {
+                const sx = dir * blen * sf * 0.86;
+                const sy = by - blen * sf * 0.5;
+                ctx.beginPath();
+                ctx.moveTo(sx, sy);
+                ctx.lineTo(sx + dir * sub * 0.28, sy - sub * 0.88);
+                ctx.moveTo(sx, sy);
+                ctx.lineTo(sx + dir * sub * 0.86, sy - sub * 0.22);
+                ctx.stroke();
+              }
             }
           }
         }
@@ -650,7 +664,7 @@ function startFallback2D(canvas, reason) {
         f.angle += f.spin * dt;
         if (f.x < -0.1) f.x = 1.1;
         else if (f.x > 1.1) f.x = -0.1;
-        if (f.y > (f.isHero ? 1.38 : 1.18)) Object.assign(f, makeFlake(false, f.isHero));
+        if (f.y > 1.0 + f.yMargin) Object.assign(f, makeFlake(false, f.tier));
       }
       drawFlake(f, w, h, state.bellPulse);
     }
