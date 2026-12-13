@@ -22,6 +22,7 @@ import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v
 import { BellsPlayer } from './core/bells_synth.js?v=32';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
+const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.
 const SETTINGS_KEY = 'snowflake.screensaver.settings.v1';
 
 function loadSettings() {
@@ -37,7 +38,6 @@ function saveSettings() {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       studioMode: state.studioMode,
-      targetFps: state.targetFps,
       renderMode: state.activeMode,
       musicVoice: state.bells?.voice || state.savedVoice || 'xylophone',
     }));
@@ -50,7 +50,6 @@ const state = {
   studioMode: Number.isInteger(initialSettings.studioMode) && initialSettings.studioMode >= 0 && initialSettings.studioMode < STUDIOS.length
     ? initialSettings.studioMode
     : 3, // Default: Christmas Tree W-garland bokeh
-  targetFps: initialSettings.targetFps === 60 ? 60 : 30, // Default: 30 Hz power-saver mode
   savedVoice: ['xylophone', 'bells', 'organ'].includes(initialSettings.musicVoice)
     ? initialSettings.musicVoice
     : 'xylophone',
@@ -409,17 +408,6 @@ function bindUI() {
     saveSettings();
     bumpIdleChrome();
   });
-  const fpsBtn = document.getElementById('btn-fps');
-  if (fpsBtn) {
-    fpsBtn.textContent = `${state.targetFps} fps`;
-    fpsBtn.addEventListener('click', () => {
-      state.targetFps = state.targetFps === 30 ? 60 : 30;
-      fpsBtn.textContent = `${state.targetFps} fps`;
-      state.dirty = true;
-      saveSettings();
-      bumpIdleChrome();
-    });
-  }
   const modeBtn = document.getElementById('btn-mode');
   if (modeBtn) {
     const inFallback = new URLSearchParams(window.location.search).get('fallback') === '1';
@@ -476,7 +464,6 @@ function bindUI() {
     else if (e.key === 'n' || e.key === 'N') document.getElementById('btn-skip').click();
     else if (e.key === ' ') document.getElementById('btn-pause').click();
     else if (e.key === 'f' || e.key === 'F') document.getElementById('btn-fs').click();
-    else if (e.key === 'e' || e.key === 'E') document.getElementById('btn-fps')?.click();
     else if (e.key === '2') document.getElementById('btn-mode')?.click();
     else if (e.key === 'h' || e.key === 'H') {
       state.uiHidden = !state.uiHidden;
@@ -731,7 +718,7 @@ function startFallback2D(canvas, reason, myGen) {
   let elapsed = 0;
   function render2D(now) {
     if (myGen !== state.renderGen) return;
-    const minIntervalMs = 1000 / Math.max(15, state.targetFps) - 1.5;
+    const minIntervalMs = 1000 / TARGET_FPS - 1.5;
     if (now - lastDraw < minIntervalMs && !state.dirty) {
       state.rafId = requestAnimationFrame(render2D);
       return;
@@ -956,7 +943,7 @@ async function startWebGPU3D(canvas, myGen) {
     if (myGen !== state.renderGen) return;
     resize();
     // Respect user-selected 30/60 Hz cap and skip GPU submissions while paused (0% idle GPU).
-    const minIntervalMs = 1000 / Math.max(15, state.targetFps) - 1.5;
+    const minIntervalMs = 1000 / TARGET_FPS - 1.5;
     if (now - lastDraw < minIntervalMs && !state.dirty) {
       state.rafId = requestAnimationFrame(frame);
       return;
