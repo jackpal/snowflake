@@ -9,36 +9,36 @@ const CLOUD_RECIPES = [
     code: 'P1f-L',
     name: 'Live Fernlike Dendrite',
     stages: [
-      { frac: 0.25, beta: 0.46, gamma: 0.0028, alpha: 0.96 },
-      { frac: 0.55, beta: 0.40, gamma: 0.0012, alpha: 1.00 },
-      { frac: 0.20, beta: 0.48, gamma: 0.0042, alpha: 0.92 },
+      { frac: 0.25, beta: 0.56, gamma: 0.0012, alpha: 1.00 },
+      { frac: 0.50, beta: 0.54, gamma: 0.0008, alpha: 1.02 },
+      { frac: 0.25, beta: 0.60, gamma: 0.0024, alpha: 0.98 },
     ],
   },
   {
     code: 'P1e-L',
     name: 'Live Sectored Star',
     stages: [
-      { frac: 0.28, beta: 0.62, gamma: 0.0085, alpha: 0.90 },
-      { frac: 0.44, beta: 0.45, gamma: 0.0018, alpha: 1.00 },
-      { frac: 0.28, beta: 0.66, gamma: 0.0125, alpha: 0.88 },
+      { frac: 0.28, beta: 0.64, gamma: 0.0045, alpha: 0.98 },
+      { frac: 0.44, beta: 0.56, gamma: 0.0010, alpha: 1.02 },
+      { frac: 0.28, beta: 0.68, gamma: 0.0080, alpha: 0.96 },
     ],
   },
   {
     code: 'P1d-L',
     name: 'Live Hollow Lace Star',
     stages: [
-      { frac: 0.30, beta: 0.52, gamma: 0.0038, alpha: 0.95 },
-      { frac: 0.45, beta: 0.38, gamma: 0.0011, alpha: 1.00 },
-      { frac: 0.25, beta: 0.54, gamma: 0.0062, alpha: 0.92 },
+      { frac: 0.30, beta: 0.60, gamma: 0.0018, alpha: 1.00 },
+      { frac: 0.45, beta: 0.53, gamma: 0.0007, alpha: 1.02 },
+      { frac: 0.25, beta: 0.62, gamma: 0.0032, alpha: 0.98 },
     ],
   },
   {
     code: 'P1b-L',
     name: 'Live Stellar Plate',
     stages: [
-      { frac: 0.40, beta: 0.68, gamma: 0.0130, alpha: 0.86 },
-      { frac: 0.35, beta: 0.56, gamma: 0.0055, alpha: 0.94 },
-      { frac: 0.25, beta: 0.64, gamma: 0.0105, alpha: 0.90 },
+      { frac: 0.38, beta: 0.68, gamma: 0.0100, alpha: 0.96 },
+      { frac: 0.34, beta: 0.58, gamma: 0.0025, alpha: 1.00 },
+      { frac: 0.28, beta: 0.66, gamma: 0.0075, alpha: 0.96 },
     ],
   },
 ];
@@ -48,7 +48,7 @@ function jitter(v, amt) {
 }
 
 export class ReiterGrower {
-  constructor(device, shaderModule, gridSize = 256) {
+  constructor(device, shaderModule, gridSize = 128) {
     this.device = device;
     this.gridSize = gridSize;
     this.totalCells = gridSize * gridSize;

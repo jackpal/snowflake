@@ -22,8 +22,8 @@ import {
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=35';
-import { ReiterGrower } from './reiter_grower.js?v=2';
-import { mountLab } from './lab.js?v=43';
+import { ReiterGrower } from './reiter_grower.js?v=3';
+import { mountLab } from './lab.js?v=44';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.
@@ -1284,7 +1284,7 @@ async function startWebGPU3D(canvas, myGen) {
   const hires = createHiResPipeline(device, sceneFormat, hiresMod);
   const post = createPostPipeline(device, sceneFormat, format, postMod);
 
-  state.reiterGrower = new ReiterGrower(device, reiterMod, 256);
+  state.reiterGrower = new ReiterGrower(device, reiterMod, 128);
   state.reiterGrower.beginJob();
 
   // Create 7 true 3D crystal slots: 6 evenly staggered background companions + 1 giant hero (drawn last)
