@@ -40,7 +40,7 @@ export async function initWebGPU(canvas) {
   return { adapter, device, context, format, hdrMode };
 }
 
-export const SHADER_VERSION = '16';
+export const SHADER_VERSION = '17';
 
 export async function loadShaderModule(device, url) {
   const sep = url.includes('?') ? '&' : '?';
@@ -263,9 +263,9 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
     strokeAll(tubeW * 0.44, coreColor, 0.90, 4.0);
   }
 
-  // Cheat artistically: red neon tubing for "MERRY" (larger), emerald green for "CHRISTMAS".
-  drawNeonTubeWord('MERRY', H * 0.33, 212, 134, 42, 20, 'rgb(255, 22, 36)', 'rgb(255, 42, 52)', 'rgb(255, 215, 220)');
-  drawNeonTubeWord('CHRISTMAS', H * 0.72, 122, 74, 28, 13, 'rgb(16, 248, 96)', 'rgb(28, 238, 110)', 'rgb(212, 255, 225)');
+  // Cheat artistically: red neon tubing for "MERRY" (larger), emerald green for "CHRISTMAS", separated vertically.
+  drawNeonTubeWord('MERRY', H * 0.28, 212, 134, 42, 20, 'rgb(255, 22, 36)', 'rgb(255, 42, 52)', 'rgb(255, 215, 220)');
+  drawNeonTubeWord('CHRISTMAS', H * 0.77, 122, 74, 28, 13, 'rgb(16, 248, 96)', 'rgb(28, 238, 110)', 'rgb(212, 255, 225)');
 
   const texture = device.createTexture({
     label: 'gemini_neon_sign',
@@ -348,13 +348,18 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
         let s8 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>(-px.x, -px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.07;
         var sign_rgb = s0 + s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8;
 
-        // Subtle dark winter glow behind the sign + gentle neon tube warmth & bell pulse
-        let r_hum = 0.96 + 0.04 * sin(u.time_phase * 2.1 + 0.4);
-        let g_hum = 0.96 + 0.04 * sin(u.time_phase * 1.7 + 2.2);
+        // Gentle, independent neon tube breathing + rare soft transformer dips (never harsh strobing).
+        let t = u.time_phase;
+        let r_base = 0.94 + 0.05 * sin(t * 1.3 + 0.4) + 0.025 * sin(t * 6.7 + 1.1);
+        let g_base = 0.94 + 0.05 * sin(t * 1.05 + 2.3) + 0.025 * sin(t * 5.9 + 0.6);
+        let r_dip = 1.0 - 0.14 * pow(max(0.0, sin(t * 0.62 + 0.9) * sin(t * 2.13)), 8.0);
+        let g_dip = 1.0 - 0.12 * pow(max(0.0, sin(t * 0.47 + 2.7) * sin(t * 1.87)), 8.0);
+        let r_hum = clamp(r_base * r_dip, 0.72, 1.06);
+        let g_hum = clamp(g_base * g_dip, 0.74, 1.06);
         let pulse = 1.0 + u.bell_pulse * 0.25;
         let vig = 1.0 - smoothstep(0.25, 0.95, length(in.uv - vec2<f32>(0.5)) * 1.45);
         let base = vec3<f32>(0.008, 0.012, 0.024) + vec3<f32>(0.022, 0.010, 0.018) * vig;
-        sign_rgb = vec3<f32>(sign_rgb.r * r_hum, sign_rgb.g * g_hum, sign_rgb.b) * (0.92 * pulse);
+        sign_rgb = vec3<f32>(sign_rgb.r * r_hum, sign_rgb.g * g_hum, sign_rgb.b * mix(r_hum, g_hum, 0.5)) * (0.94 * pulse);
         return vec4<f32>(base + sign_rgb * vec3<f32>(1.15, 1.05, 1.05), 1.0);
       }
     `,
