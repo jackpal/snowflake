@@ -48,7 +48,7 @@ export const CAROLS = [
   },
   {
     title: 'Jingle Bells',
-    bpm: 132,
+    bpm: 128,
     melody: [
       ['E5', 1], ['E5', 1], ['E5', 2],
       ['E5', 1], ['E5', 1], ['E5', 2],
@@ -72,7 +72,7 @@ export const CAROLS = [
   },
   {
     title: 'Silent Night',
-    bpm: 84,
+    bpm: 92,
     melody: [
       ['G5', 1.5], ['A5', 0.5], ['G5', 1], ['E5', 3],
       ['G5', 1.5], ['A5', 0.5], ['G5', 1], ['E5', 3],
@@ -116,7 +116,7 @@ export const CAROLS = [
   },
   {
     title: 'Deck the Halls',
-    bpm: 130,
+    bpm: 132,
     melody: [
       ['G5', 1.5], ['F5', 0.5], ['E5', 1], ['D5', 1],
       ['C5', 1], ['D5', 1], ['E5', 1], ['C5', 1],
@@ -144,7 +144,7 @@ export const CAROLS = [
   },
   {
     title: 'O Christmas Tree',
-    bpm: 108,
+    bpm: 112,
     melody: [
       ['C5', 1], ['F5', 0.75], ['F5', 0.25], ['F5', 1], ['G5', 1],
       ['A5', 0.75], ['A5', 0.25], ['A5', 1.5], ['A5', 0.5],
@@ -169,7 +169,8 @@ export const CAROLS = [
   },
   {
     title: 'Joy to the World',
-    bpm: 112,
+    // Melody uses 2 beats per quarter-note; 192 => 96 qpm (traditional hymn tempo)
+    bpm: 192,
     melody: [
       ['C6', 2], ['B5', 1.5], ['A5', 0.5], ['G5', 3], ['F5', 1],
       ['E5', 2], ['D5', 2], ['C5', 3], ['G5', 1],
@@ -189,7 +190,8 @@ export const CAROLS = [
   },
   {
     title: 'O Come, All Ye Faithful',
-    bpm: 98,
+    // Melody uses 2 beats per quarter-note; 204 => 102 qpm (traditional hymn tempo)
+    bpm: 204,
     melody: [
       ['C5', 2], ['C5', 4], ['G4', 2], ['C5', 2], ['D5', 4], ['G4', 2],
       ['E5', 2], ['D5', 2], ['E5', 2], ['F5', 2], ['E5', 4], ['D5', 2],
@@ -209,7 +211,7 @@ export const CAROLS = [
   },
   {
     title: 'God Rest Ye Merry, Gentlemen',
-    bpm: 132,
+    bpm: 136,
     melody: [
       ['E4', 1], ['E4', 1], ['B4', 1], ['B4', 1], ['A4', 1], ['G4', 1], ['F#4', 1], ['E4', 1],
       ['D4', 1], ['E4', 1], ['F#4', 1], ['G4', 1], ['A4', 1], ['B4', 3],
@@ -229,7 +231,7 @@ export const CAROLS = [
   },
   {
     title: 'Hark! The Herald Angels Sing',
-    bpm: 118,
+    bpm: 114,
     melody: [
       ['G4', 1], ['C5', 1], ['C5', 1.5], ['B4', 0.5], ['C5', 1], ['E5', 1], ['E5', 1], ['D5', 1],
       ['G5', 1], ['G5', 1], ['G5', 1.5], ['F5', 0.5], ['E5', 1], ['D5', 1], ['E5', 2],
@@ -250,7 +252,7 @@ export const CAROLS = [
   },
   {
     title: 'Greensleeves (What Child Is This)',
-    bpm: 108,
+    bpm: 118,
     melody: [
       ['A4', 1], ['C5', 2], ['D5', 1], ['E5', 1.5], ['F5', 0.5], ['E5', 1],
       ['D5', 2], ['B4', 1], ['G4', 1.5], ['A4', 0.5], ['B4', 1],
@@ -278,7 +280,7 @@ export const CAROLS = [
   },
   {
     title: 'The First Noel',
-    bpm: 108,
+    bpm: 104,
     melody: [
       ['E5', 0.5], ['D5', 0.5], ['C5', 1.5], ['D5', 0.5], ['E5', 0.5], ['F5', 0.5], ['G5', 2],
       ['A5', 0.5], ['B5', 0.5], ['C6', 1], ['B5', 1], ['A5', 1], ['G5', 2],

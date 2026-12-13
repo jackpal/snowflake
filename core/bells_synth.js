@@ -3,7 +3,7 @@
  * Zero external audio assets; 100% static-site / GitHub Pages compatible.
  */
 
-import { CAROLS, noteToMidi } from './carols.js';
+import { CAROLS, noteToMidi } from './carols.js?v=29';
 
 function midiToFreq(midi) {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -318,8 +318,8 @@ export class BellsPlayer {
     }
 
     const carol = this._currentCarol();
-    // Xylophone decays quickly -> 1.05x BPM; Organ majestic -> 0.82x; Bells serene -> 0.78x
-    const tempoScale = this.voice === 'xylophone' ? 1.05 : (this.voice === 'organ' ? 0.82 : 0.78);
+    // Gentle voice-specific pacing: Xylophone lively (1.05x), Organ stately (0.94x), Bells serene (0.88x)
+    const tempoScale = this.voice === 'xylophone' ? 1.05 : (this.voice === 'organ' ? 0.94 : 0.88);
     const secPerBeat = 60 / (carol.bpm * tempoScale);
     const lookAhead = 0.22;
 
