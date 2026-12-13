@@ -40,7 +40,7 @@ export async function initWebGPU(canvas) {
   return { adapter, device, context, format, hdrMode };
 }
 
-export const SHADER_VERSION = '26';
+export const SHADER_VERSION = '27';
 
 export async function loadShaderModule(device, url) {
   const sep = url.includes('?') ? '&' : '?';
@@ -380,8 +380,10 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
         }
         uv = uv + vec2<f32>(0.5);
 
-        // Single bilinear tap (defocus blur baked into neon_tex at init — 9x fewer texture reads).
-        var sign_rgb = textureSampleLevel(neon_tex, neon_samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+        // Single bilinear tap + out-of-bounds mask so portrait screens never smear the top/bottom edge row.
+        let edge_fade = smoothstep(0.0, 0.03, uv.x) * smoothstep(1.0, 0.97, uv.x)
+                      * smoothstep(0.0, 0.05, uv.y) * smoothstep(1.0, 0.95, uv.y);
+        var sign_rgb = textureSampleLevel(neon_tex, neon_samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * edge_fade;
 
         // Apply per-letter flicker-on startup sequence when entering Gemini Neon.
         let warmup = sign_warmup_mask(uv, u.neon_age);
