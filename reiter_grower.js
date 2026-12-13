@@ -79,7 +79,7 @@ function jitter(v, amt) {
 }
 
 export class ReiterGrower {
-  constructor(device, shaderModule, gridSize = 128) {
+  constructor(device, shaderModule, gridSize = 256) {
     this.device = device;
     this.gridSize = gridSize;
     this.totalCells = gridSize * gridSize;
@@ -184,7 +184,7 @@ export class ReiterGrower {
   }
 
   /** Begin growing a brand-new unique Reiter crystal in the background (non-blocking). */
-  beginJob(totalSteps = 320) {
+  beginJob(totalSteps = 640) {
     const recipe = this._pickRecipe();
     const seed = (Math.random() * 0xffffffff) >>> 0;
     const beta0 = recipe.stages[0].beta;
