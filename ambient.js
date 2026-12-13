@@ -17,14 +17,44 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=18';
+} from './gpu.js?v=19';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { BellsPlayer } from './core/bells_synth.js?v=32';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
+const SETTINGS_KEY = 'snowflake.screensaver.settings.v1';
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+      studioMode: state.studioMode,
+      targetFps: state.targetFps,
+      renderMode: state.activeMode,
+      musicVoice: state.bells?.voice || state.savedVoice || 'xylophone',
+    }));
+  } catch (_) {}
+}
+
+const initialSettings = loadSettings();
 
 const state = {
-  studioMode: 3, // Default: Christmas Tree W-garland bokeh
+  studioMode: Number.isInteger(initialSettings.studioMode) && initialSettings.studioMode >= 0 && initialSettings.studioMode < STUDIOS.length
+    ? initialSettings.studioMode
+    : 3, // Default: Christmas Tree W-garland bokeh
+  targetFps: initialSettings.targetFps === 60 ? 60 : 30, // Default: 30 Hz power-saver mode
+  savedVoice: ['xylophone', 'bells', 'organ'].includes(initialSettings.musicVoice)
+    ? initialSettings.musicVoice
+    : 'xylophone',
+  dirty: true,
   paused: false,
   uiHidden: false,
   ssaaSamples: (window.devicePixelRatio || 1) >= 1.5 ? 1 : 4,
@@ -268,6 +298,7 @@ async function assignNextCrystal(device, hiresPipe, slot) {
         const hm = document.getElementById('hero-meta');
         if (hm) hm.textContent = `${meta.code} · ${meta.name} · ${meta.cells.toLocaleString()} cells`;
       }
+      state.dirty = true;
     }
   } catch (err) {
     console.error('Failed to load ambient crystal', meta.id, err);
@@ -366,13 +397,29 @@ function bindUI() {
       state.bellPulse = Math.min(1.0, Math.max(state.bellPulse, impulse));
     },
   });
+  state.bells.setVoice(state.savedVoice);
 
-  document.getElementById('btn-studio').addEventListener('click', () => {
+  const studioBtn = document.getElementById('btn-studio');
+  if (studioBtn) studioBtn.textContent = STUDIOS[state.studioMode];
+  studioBtn?.addEventListener('click', () => {
     state.studioMode = (state.studioMode + 1) % STUDIOS.length;
     if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
-    document.getElementById('btn-studio').textContent = STUDIOS[state.studioMode];
+    studioBtn.textContent = STUDIOS[state.studioMode];
+    state.dirty = true;
+    saveSettings();
     bumpIdleChrome();
   });
+  const fpsBtn = document.getElementById('btn-fps');
+  if (fpsBtn) {
+    fpsBtn.textContent = `${state.targetFps} fps`;
+    fpsBtn.addEventListener('click', () => {
+      state.targetFps = state.targetFps === 30 ? 60 : 30;
+      fpsBtn.textContent = `${state.targetFps} fps`;
+      state.dirty = true;
+      saveSettings();
+      bumpIdleChrome();
+    });
+  }
   const modeBtn = document.getElementById('btn-mode');
   if (modeBtn) {
     const inFallback = new URLSearchParams(window.location.search).get('fallback') === '1';
@@ -402,6 +449,7 @@ function bindUI() {
   });
   document.getElementById('btn-voice')?.addEventListener('click', () => {
     state.bells.toggleVoice();
+    saveSettings();
     updateMusicUI(state.bells.currentTitle());
     bumpIdleChrome();
   });
@@ -428,6 +476,7 @@ function bindUI() {
     else if (e.key === 'n' || e.key === 'N') document.getElementById('btn-skip').click();
     else if (e.key === ' ') document.getElementById('btn-pause').click();
     else if (e.key === 'f' || e.key === 'F') document.getElementById('btn-fs').click();
+    else if (e.key === 'e' || e.key === 'E') document.getElementById('btn-fps')?.click();
     else if (e.key === '2') document.getElementById('btn-mode')?.click();
     else if (e.key === 'h' || e.key === 'H') {
       state.uiHidden = !state.uiHidden;
@@ -479,6 +528,8 @@ async function switchRenderMode(targetMode, reason = '') {
 
     if (targetMode === '2d' || !navigator.gpu) {
       state.activeMode = '2d';
+      state.dirty = true;
+      saveSettings();
       if (url.searchParams.get('fallback') !== '1') {
         url.searchParams.set('fallback', '1');
         window.history.replaceState(null, '', url.toString());
@@ -488,6 +539,8 @@ async function switchRenderMode(targetMode, reason = '') {
       startFallback2D(canvas, reason || '2D Canvas mode enabled.', myGen);
     } else {
       state.activeMode = '3d';
+      state.dirty = true;
+      saveSettings();
       if (url.searchParams.has('fallback')) {
         url.searchParams.delete('fallback');
         window.history.replaceState(null, '', url.toString());
@@ -674,9 +727,22 @@ function startFallback2D(canvas, reason, myGen) {
   }
 
   let last = performance.now();
+  let lastDraw = 0;
   let elapsed = 0;
   function render2D(now) {
     if (myGen !== state.renderGen) return;
+    const minIntervalMs = 1000 / Math.max(15, state.targetFps) - 1.5;
+    if (now - lastDraw < minIntervalMs && !state.dirty) {
+      state.rafId = requestAnimationFrame(render2D);
+      return;
+    }
+    if (state.paused && !state.dirty) {
+      last = now;
+      state.rafId = requestAnimationFrame(render2D);
+      return;
+    }
+    lastDraw = now;
+    state.dirty = false;
     const dt = Math.min(Math.max((now - last) * 0.001, 0), 0.1);
     last = now;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -864,13 +930,17 @@ async function startWebGPU3D(canvas, myGen) {
       if (bloomV) bloomV.texture.destroy();
       const bw = Math.max(1, Math.floor(w / 2));
       const bh = Math.max(1, Math.floor(h / 2));
+      const bloomW = Math.max(1, Math.floor(w / 4));
+      const bloomH_ = Math.max(1, Math.floor(h / 4));
       // Half-res bokeh buffer cuts backdrop VRAM and fragment work by 75%.
       backdropTarget = createHdrTarget(device, bw, bh);
       blitBindGroup = blit.makeBindGroup(backdropTarget.view);
       state.backdropTarget = backdropTarget;
       hdrTarget = createHdrTarget(device, w, h);
-      bloomH = createHdrTarget(device, bw, bh);
-      bloomV = createHdrTarget(device, bw, bh);
+      // Quarter-res bloom buffers cut post-process bandwidth by ~85%.
+      bloomH = createHdrTarget(device, bloomW, bloomH_);
+      bloomV = createHdrTarget(device, bloomW, bloomH_);
+      state.dirty = true;
       postBindGroups = post.makeBindGroups(hdrTarget.view, bloomH.view, bloomV.view);
       for (const slot of state.slots) {
         if (slot.texView && slot.meta) {
@@ -881,9 +951,23 @@ async function startWebGPU3D(canvas, myGen) {
     }
   }
 
+  let lastDraw = 0;
   function frame(now) {
     if (myGen !== state.renderGen) return;
     resize();
+    // Respect user-selected 30/60 Hz cap and skip GPU submissions while paused (0% idle GPU).
+    const minIntervalMs = 1000 / Math.max(15, state.targetFps) - 1.5;
+    if (now - lastDraw < minIntervalMs && !state.dirty) {
+      state.rafId = requestAnimationFrame(frame);
+      return;
+    }
+    if (state.paused && !state.dirty) {
+      state.lastTime = now;
+      state.rafId = requestAnimationFrame(frame);
+      return;
+    }
+    lastDraw = now;
+    state.dirty = false;
     const rawDt = (now - state.lastTime) * 0.001;
     state.lastTime = now;
     const dt = Math.min(Math.max(rawDt, 0), 0.1);
@@ -1128,9 +1212,11 @@ async function main() {
   bindUI();
   startDevChannels();
   requestWakeLock();
-  const forceFallback = new URLSearchParams(window.location.search).get('fallback') === '1';
-  if (forceFallback || !navigator.gpu) {
-    await switchRenderMode('2d', forceFallback ? 'Previewing 2D fallback mode.' : 'WebGPU is unavailable in this browser.');
+  const params = new URLSearchParams(window.location.search);
+  const explicitFallback = params.get('fallback');
+  const wantsFallback = explicitFallback === '1' || (explicitFallback !== '0' && initialSettings.renderMode === '2d');
+  if (wantsFallback || !navigator.gpu) {
+    await switchRenderMode('2d', wantsFallback ? '2D Canvas mode enabled.' : 'WebGPU is unavailable in this browser.');
   } else {
     await switchRenderMode('3d');
   }

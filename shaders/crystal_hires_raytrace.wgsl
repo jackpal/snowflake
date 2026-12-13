@@ -142,44 +142,10 @@ fn spec_lobe_aa(d: vec3<f32>, l: vec3<f32>, k: f32, edge_var: f32) -> f32 {
   return pow(max(dot(d, l), 0.0), k_eff) * (k_eff + 2.0) / (k + 2.0);
 }
 
-// Evaluate the live blinking W-shaped Christmas garland illumination behind the crystal
-// so each snowflake catches matching ruby, amber, gold, emerald, and cobalt reflections in sync.
-fn eval_garland_ambient(screen_p: vec2<f32>, time: f32) -> vec3<f32> {
-  let palette = array<vec3<f32>, 5>(
-    vec3<f32>(1.55, 0.14, 0.08), // Warm Crimson Red
-    vec3<f32>(1.60, 0.58, 0.06), // Warm Amber Orange
-    vec3<f32>(1.52, 0.92, 0.10), // Vintage Honey Gold
-    vec3<f32>(0.14, 1.05, 0.24), // Deep Emerald Green
-    vec3<f32>(0.16, 0.34, 1.25), // Classic Cobalt Blue
-  );
-  let aspect = u.resolution.x / max(u.resolution.y, 1.0);
-  let half_w = aspect * 0.52;
-  var acc = vec3<f32>(0.0);
-  for (var s: i32 = 0; s < 2; s = s + 1) {
-    let fs = f32(s);
-    let u_center = select(-0.46, 0.46, s == 1) * half_w;
-    let u_span = half_w * 0.60;
-    let bottom_y = select(-0.26, -0.24, s == 1);
-    let arch = select(0.56, 0.54, s == 1);
-    for (var i: i32 = 0; i < 12; i = i + 1) {
-      let fi = f32(i);
-      let seed = fs * 31.7 + fi;
-      let h1 = fract(sin(seed * 12.9898 + 2.1) * 43758.5453);
-      let h2 = fract(sin(seed * 78.233 + 5.9) * 43758.5453);
-      let h4 = fract(sin(seed * 37.719 + 1.7) * 43758.5453);
-      let t = (fi + 0.35 + h1 * 0.30) / 12.0;
-      let gu = t * 2.0 - 1.0;
-      let px = u_center + gu * u_span;
-      let py = bottom_y + arch * (gu * gu) + (h2 * 2.0 - 1.0) * 0.016;
-      let rate = 0.48 + h4 * 1.10;
-      let wave = 0.5 + 0.5 * sin(time * rate + seed * 2.39996);
-      let blink = smoothstep(0.28, 0.54, wave);
-      let dist = length(screen_p - vec2<f32>(px, py));
-      let falloff = exp(-dist * 2.8);
-      acc = acc + palette[(s * 2 + i) % 5] * (falloff * blink * 0.065);
-    }
-  }
-  return acc;
+// Samples the live half-res rendered garland bokeh texture in place of re-evaluating 24 bulbs per bounce.
+fn sample_garland_bg(d: vec3<f32>) -> vec3<f32> {
+  let uv = clamp(vec2<f32>(0.5 + u.offset_ndc.x * 0.25 + d.x * 0.22, 0.5 - u.offset_ndc.y * 0.25 - d.y * 0.22), vec2<f32>(0.0), vec2<f32>(1.0));
+  return textureSampleLevel(bg_tex, bg_samp, uv, 0.0).rgb * 1.35;
 }
 
 fn eval_environment(dir: vec3<f32>, studio: u32, edge_var: f32) -> vec3<f32> {
@@ -204,10 +170,9 @@ fn eval_environment(dir: vec3<f32>, studio: u32, edge_var: f32) -> vec3<f32> {
   }
 
   if (studio == 3u) {
-    // Dramatic full-spectrum key light + cool icy rim over deep pine shadows and garland glints.
+    // Dramatic full-spectrum key light + cool icy rim over deep pine shadows and sampled garland glints.
     let pulse = 1.0 + u.bell_pulse * 0.42;
-    let sample_p = u.offset_ndc * 0.5 + d.xy * 0.35;
-    let garland_col = eval_garland_ambient(sample_p, u.time_phase) * pulse;
+    let garland_col = sample_garland_bg(d) * pulse;
     let crisp_key = vec3<f32>(12.5, 11.8, 10.8) * spec_lobe_aa(d, l_key, 32.0, edge_var) * pulse;
     let key_halo = vec3<f32>(2.2, 2.0, 1.85) * spec_lobe_aa(d, l_key, 5.2, edge_var) * 0.42;
     let cool_rim = vec3<f32>(2.4, 4.4, 7.6) * spec_lobe_aa(d, l_rim, 16.0, edge_var) * 1.10;
@@ -307,17 +272,19 @@ fn trace_hd_ray(
   var refract_bend = 0.0;
   var bg_sampled = false;
 
-  for (var bounce: i32 = 0; bounce < 4; bounce = bounce + 1) {
+  let is_hero = u.depth_fade <= 0.001 || u.depth_fade >= 0.99;
+  let max_bounces = select(2, 3, is_hero);
+  for (var bounce: i32 = 0; bounce < max_bounces; bounce = bounce + 1) {
     var t = 0.0;
     var hit = false;
     var cav_mask = 0.0;
     var age_v = 0.0;
-    let max_steps = select(72, 40, bounce > 0);
+    let max_steps = select(48, 24, bounce > 0);
     for (var i: i32 = 0; i < max_steps; i = i + 1) {
       let cur = p + dir * t;
       let res = sample_hd(cur);
       let sdist = select(res.x, -res.x, inside);
-      if (abs(sdist) < 0.0018) {
+      if (abs(sdist) < 0.0024) {
         p = cur - dir * (sdist * 0.5);
         cav_mask = res.y;
         age_v = res.z;
@@ -369,7 +336,7 @@ fn trace_hd_ray(
 
     let refl_env = eval_environment(r_dir, u.studio_mode, edge_var);
     var shade_mul = vec3<f32>(1.0);
-    if (bounce == 0 && !inside) {
+    if (bounce == 0 && !inside && is_hero) {
       let ao = calc_ao(p, n);
       let sh = calc_soft_shadow(p + n * 0.006, normalize(u.light_dir));
       // Cool sapphire shading in deep crevices, full warm-white contrast on sunlit outer ridges
@@ -390,7 +357,7 @@ fn trace_hd_ray(
       p = p + n * 0.004;
       throughput = throughput * 0.96;
     } else {
-      if (bounce == 0 && (1.0 - cos_i) > 0.28 && u.studio_mode != 2u) {
+      if (bounce == 0 && is_hero && (1.0 - cos_i) > 0.28 && u.studio_mode != 2u) {
         let tr = refract(dir, n, 1.0 / N_RED);
         let tb = refract(dir, n, 1.0 / N_BLUE);
         let er = eval_environment(normalize(tr), u.studio_mode, edge_var + 0.04).r;

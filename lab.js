@@ -18,7 +18,7 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=18';
+} from './gpu.js?v=19';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 
@@ -576,13 +576,16 @@ async function main() {
       if (bloomV) bloomV.texture.destroy();
       const bw = Math.max(1, Math.floor(w / 2));
       const bh = Math.max(1, Math.floor(h / 2));
+      const bloomW = Math.max(1, Math.floor(w / 4));
+      const bloomH_ = Math.max(1, Math.floor(h / 4));
       // Half-res bokeh buffer cuts backdrop VRAM and fragment work by 75%.
       backdropTarget = createHdrTarget(device, bw, bh);
       blitBindGroup = blit.makeBindGroup(backdropTarget.view);
       state.backdropTarget = backdropTarget;
       hdrTarget = createHdrTarget(device, w, h);
-      bloomH = createHdrTarget(device, bw, bh);
-      bloomV = createHdrTarget(device, bw, bh);
+      // Quarter-res bloom buffers cut post-process bandwidth by ~85%.
+      bloomH = createHdrTarget(device, bloomW, bloomH_);
+      bloomV = createHdrTarget(device, bloomW, bloomH_);
       postBindGroups = post.makeBindGroups(hdrTarget.view, bloomH.view, bloomV.view);
       for (const entry of state.hiresCache.values()) {
         if (entry?.view) {

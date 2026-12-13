@@ -39,14 +39,11 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   return out;
 }
 
-// 13-tap Gaussian weights (sigma ~ 3.2, symmetric normalized)
-const G_W0: f32 = 0.1255;
-const G_W1: f32 = 0.1196;
-const G_W2: f32 = 0.1036;
-const G_W3: f32 = 0.0815;
-const G_W4: f32 = 0.0583;
-const G_W5: f32 = 0.0379;
-const G_W6: f32 = 0.0224;
+// 7-tap Gaussian weights (paired with quarter-res bloom buffers for ~85% less bandwidth)
+const G_W0: f32 = 0.2270;
+const G_W1: f32 = 0.1946;
+const G_W2: f32 = 0.1216;
+const G_W3: f32 = 0.0703;
 
 fn bright_extract(c: vec3<f32>) -> vec3<f32> {
   let lum = max(c.r, max(c.g, c.b));
@@ -58,7 +55,7 @@ fn bright_extract(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_bright_h(in: VsOut) -> @location(0) vec4<f32> {
-  let dx = vec2<f32>(u.blur_scale / max(u.resolution.x, 1.0), 0.0);
+  let dx = vec2<f32>(u.blur_scale * 1.4 / max(u.resolution.x, 1.0), 0.0);
   var acc = bright_extract(textureSampleLevel(tex_a, lin_samp, in.uv, 0.0).rgb) * G_W0;
   acc = acc + (bright_extract(textureSampleLevel(tex_a, lin_samp, in.uv + dx * 1.0, 0.0).rgb)
              + bright_extract(textureSampleLevel(tex_a, lin_samp, in.uv - dx * 1.0, 0.0).rgb)) * G_W1;
@@ -66,18 +63,12 @@ fn fs_bright_h(in: VsOut) -> @location(0) vec4<f32> {
              + bright_extract(textureSampleLevel(tex_a, lin_samp, in.uv - dx * 2.0, 0.0).rgb)) * G_W2;
   acc = acc + (bright_extract(textureSampleLevel(tex_a, lin_samp, in.uv + dx * 3.0, 0.0).rgb)
              + bright_extract(textureSampleLevel(tex_a, lin_samp, in.uv - dx * 3.0, 0.0).rgb)) * G_W3;
-  acc = acc + (bright_extract(textureSampleLevel(tex_a, lin_samp, in.uv + dx * 4.0, 0.0).rgb)
-             + bright_extract(textureSampleLevel(tex_a, lin_samp, in.uv - dx * 4.0, 0.0).rgb)) * G_W4;
-  acc = acc + (bright_extract(textureSampleLevel(tex_a, lin_samp, in.uv + dx * 5.0, 0.0).rgb)
-             + bright_extract(textureSampleLevel(tex_a, lin_samp, in.uv - dx * 5.0, 0.0).rgb)) * G_W5;
-  acc = acc + (bright_extract(textureSampleLevel(tex_a, lin_samp, in.uv + dx * 6.0, 0.0).rgb)
-             + bright_extract(textureSampleLevel(tex_a, lin_samp, in.uv - dx * 6.0, 0.0).rgb)) * G_W6;
   return vec4<f32>(acc, 1.0);
 }
 
 @fragment
 fn fs_blur_v(in: VsOut) -> @location(0) vec4<f32> {
-  let dy = vec2<f32>(0.0, u.blur_scale / max(u.resolution.y, 1.0));
+  let dy = vec2<f32>(0.0, u.blur_scale * 1.4 / max(u.resolution.y, 1.0));
   var acc = textureSampleLevel(tex_a, lin_samp, in.uv, 0.0).rgb * G_W0;
   acc = acc + (textureSampleLevel(tex_a, lin_samp, in.uv + dy * 1.0, 0.0).rgb
              + textureSampleLevel(tex_a, lin_samp, in.uv - dy * 1.0, 0.0).rgb) * G_W1;
@@ -85,12 +76,6 @@ fn fs_blur_v(in: VsOut) -> @location(0) vec4<f32> {
              + textureSampleLevel(tex_a, lin_samp, in.uv - dy * 2.0, 0.0).rgb) * G_W2;
   acc = acc + (textureSampleLevel(tex_a, lin_samp, in.uv + dy * 3.0, 0.0).rgb
              + textureSampleLevel(tex_a, lin_samp, in.uv - dy * 3.0, 0.0).rgb) * G_W3;
-  acc = acc + (textureSampleLevel(tex_a, lin_samp, in.uv + dy * 4.0, 0.0).rgb
-             + textureSampleLevel(tex_a, lin_samp, in.uv - dy * 4.0, 0.0).rgb) * G_W4;
-  acc = acc + (textureSampleLevel(tex_a, lin_samp, in.uv + dy * 5.0, 0.0).rgb
-             + textureSampleLevel(tex_a, lin_samp, in.uv - dy * 5.0, 0.0).rgb) * G_W5;
-  acc = acc + (textureSampleLevel(tex_a, lin_samp, in.uv + dy * 6.0, 0.0).rgb
-             + textureSampleLevel(tex_a, lin_samp, in.uv - dy * 6.0, 0.0).rgb) * G_W6;
   return vec4<f32>(acc, 1.0);
 }
 
