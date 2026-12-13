@@ -473,8 +473,8 @@ function updateMusicUI(title = '') {
   if (btn) btn.textContent = on ? '♪ Mute' : '♪ Music';
   if (voiceBtn) {
     voiceBtn.style.display = on ? '' : 'none';
-    const labels = { xylophone: 'Xylophone', bells: 'Bells', organ: 'Organ' };
-    voiceBtn.textContent = labels[state.bells?.voice] || 'Xylophone';
+    const labels = { xylophone: 'Music Box', bells: 'Bells', organ: 'Organ' };
+    voiceBtn.textContent = labels[state.bells?.voice] || 'Music Box';
   }
   if (skipBtn) skipBtn.style.display = on ? '' : 'none';
   if (meta) {
