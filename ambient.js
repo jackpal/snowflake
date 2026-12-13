@@ -180,9 +180,9 @@ function resetSlotPose(slot, aspect, initial = false, staggerIdx = 0, totalBg = 
     slot.vx = (Math.random() * 2 - 1) * 0.014; // gentle diagonal hero glide
     slot.swayAmp = 0.12 + Math.random() * 0.08;
     slot.swayFreq = 0.10 + Math.random() * 0.06;
-    slot.spinSpeed = 0.032 + Math.random() * 0.024;
-    // Slow rotation around the crystal's main 6-fold symmetry axis (local +Z)
-    slot.cSpinSpeed = (Math.random() < 0.5 ? 1 : -1) * (0.06 + Math.random() * 0.05);
+    slot.spinSpeed = (Math.random() < 0.5 ? 1 : -1) * (0.014 + Math.pow(Math.random(), 1.5) * 0.095);
+    // Rotation around the crystal's main 6-fold symmetry axis (local +Z)
+    slot.cSpinSpeed = (Math.random() < 0.5 ? 1 : -1) * (0.025 + Math.pow(Math.random(), 1.4) * 0.165);
     slot.x = (Math.random() * 2 - 1) * Math.min(0.42, aspect * 0.22);
     slot.y = initial ? 0.08 : 1.0 + projectedRadius(slot.scale) * 0.96;
   } else {
@@ -194,9 +194,9 @@ function resetSlotPose(slot, aspect, initial = false, staggerIdx = 0, totalBg = 
     slot.vx = (Math.random() * 2 - 1) * (0.018 + depth * 0.030);
     slot.swayAmp = 0.08 + Math.random() * 0.10;
     slot.swayFreq = 0.11 + Math.random() * 0.12;
-    slot.spinSpeed = (Math.random() < 0.5 ? 1 : -1) * (0.042 + Math.random() * 0.070);
-    // Independent slow rotation around each flake's own 6-fold symmetry axis (local +Z)
-    slot.cSpinSpeed = (Math.random() < 0.5 ? 1 : -1) * (0.08 + Math.random() * 0.09);
+    slot.spinSpeed = (Math.random() < 0.5 ? 1 : -1) * (0.018 + Math.pow(Math.random(), 1.5) * 0.210);
+    // Independent rotation around each flake's own 6-fold symmetry axis (local +Z)
+    slot.cSpinSpeed = (Math.random() < 0.5 ? 1 : -1) * (0.028 + Math.pow(Math.random(), 1.4) * 0.300);
     const visR = projectedRadius(slot.scale);
     const xRange = aspect * 0.84;
     if (initial) {
@@ -590,7 +590,11 @@ function startFallback2D(canvas, reason, myGen) {
       swayFreq: isHero ? (0.08 + Math.random() * 0.06) : (0.18 + Math.random() * 0.22),
       phase: Math.random() * Math.PI * 2,
       angle: Math.random() * Math.PI * 2,
-      spin: (Math.random() < 0.5 ? 1 : -1) * (isHero ? (0.018 + Math.random() * 0.022) : (isLarge ? (0.03 + Math.random() * 0.04) : (0.06 + Math.random() * 0.12))),
+      spin: (Math.random() < 0.5 ? 1 : -1) * (
+        isHero ? (0.006 + Math.pow(Math.random(), 1.5) * 0.069)
+        : (isLarge ? (0.012 + Math.pow(Math.random(), 1.5) * 0.133)
+        : (0.020 + Math.pow(Math.random(), 1.4) * 0.320))
+      ),
       kind: (isHero || isLarge) ? Math.floor(Math.random() * 2) : Math.floor(Math.random() * 3),
       branches: isHero ? (5 + Math.floor(Math.random() * 2)) : (isLarge ? 4 : (2 + Math.floor(Math.random() * 3))),
       yMargin,
