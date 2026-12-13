@@ -18,12 +18,12 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=30';
+} from './gpu.js?v=31';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=35';
 import { ReiterGrower } from './reiter_grower.js?v=7';
-import { mountLab } from './lab.js?v=53';
+import { mountLab } from './lab.js?v=54';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.

@@ -18,7 +18,7 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=30';
+} from './gpu.js?v=31';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { ReiterGrower } from './reiter_grower.js?v=7';
@@ -114,7 +114,7 @@ function updateUI() {
     } else if (state.reiterIdx >= 0) {
       const r = state.reiterHistory[state.reiterIdx];
       document.getElementById('cap-code').textContent =
-        `LIVE REITER (2005) · ${state.reiterIdx + 1}/${state.reiterHistory.length} · ${r.code} · 256×256 GPU CA · ${STUDIOS[state.studioMode]}`;
+        `LIVE REITER (2005) · ${state.reiterIdx + 1}/${state.reiterHistory.length} · ${r.code} · 512×512 GPU CA · ${STUDIOS[state.studioMode]}`;
       document.getElementById('cap-name').textContent = r.name;
       document.getElementById('cap-story').textContent =
         'Freshly grown on your GPU via the Reiter (2005) hexagonal cellular automaton with 3-stage cloud-flight recipes and chamfer SDF baking.';
@@ -610,7 +610,7 @@ export async function mountLab(canvas, host = null) {
   const hires = createHiResPipeline(device, sceneFormat, hiresMod);
   hiresPipelineRef = hires;
   const post = createPostPipeline(device, sceneFormat, format, postMod);
-  state.reiterGrower = new ReiterGrower(device, reiterMod, 256);
+  state.reiterGrower = new ReiterGrower(device, reiterMod, 512);
 
   if (state.mode === 'vol' && state.volumes.length > 0) {
     ensureVolumeLoaded(state.volumes[state.volIdx]);

@@ -97,28 +97,39 @@ fn cs_step(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 }
 
-// Bake final 256x256 crystal into the 4-channel RGBA8 format expected by crystal_hires_raytrace.wgsl:
+// Bake final crystal into the 4-channel RGBA8 format expected by crystal_hires_raytrace.wgsl:
 //   R = signed distance (0.5 = edge, >0.5 = inside)
-//   G = beveled 3D prism half-thickness + terrace rings
+//   G = beveled 3D prism half-thickness + gentle terrace rings
 //   B = internal air-cavity / thin-film iridescence mask
 //   A = normalized growth timestamp (0..1)
+// Resamples hex rows by 1 / (sqrt(3)/2) so every crystal is a geometrically exact regular hexagon.
 @compute @workgroup_size(8, 8, 1)
 fn cs_bake_hd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let n = i32(u.grid_size);
-  let x = i32(gid.x);
-  let y = i32(gid.y);
-  if (x >= n || y >= n) { return; }
+  let ox = i32(gid.x);
+  let oy = i32(gid.y);
+  if (ox >= n || oy >= n) { return; }
+
+  let mid = f32(n) * 0.5;
+  let tx = f32(ox) - mid;
+  let ty = f32(oy) - mid;
+  let y = i32(round(mid + ty * 1.1547005)); // 1 / (sqrt(3)/2)
+  let x = i32(round(mid + tx - select(0.0, 0.5, (y & 1) == 1)));
+  if (x < 0 || x >= n || y < 0 || y >= n) {
+    textureStore(out_tex, vec2<i32>(ox, oy), vec4<f32>(0.0));
+    return;
+  }
 
   let idx = u32(y * n + x);
   let frozen = s_in[idx] >= 1.0;
   let age = age_buf[idx];
 
-  // Local 9x9 chamfer search (radius 4 px) for smooth signed distance with zero CPU readback.
-  var min_d2 = 25.0;
+  // 13x13 chamfer search (radius 6 px) for smooth signed distance with zero CPU readback.
+  var min_d2 = 49.0;
   var edge_age_diff = 0.0;
-  for (var dy: i32 = -4; dy <= 4; dy = dy + 1) {
+  for (var dy: i32 = -6; dy <= 6; dy = dy + 1) {
     let sy = clamp(y + dy, 0, n - 1);
-    for (var dx: i32 = -4; dx <= 4; dx = dx + 1) {
+    for (var dx: i32 = -6; dx <= 6; dx = dx + 1) {
       let sx = clamp(x + dx, 0, n - 1);
       let s_idx = u32(sy * n + sx);
       let s_frz = s_in[s_idx] >= 1.0;
@@ -137,17 +148,17 @@ fn cs_bake_hd(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let dist_px = sqrt(min_d2);
   let signed_px = select(-dist_px, dist_px, frozen);
-  // Map [-5, +5] px into [0, 1] with 0.5 at the ice boundary.
-  let r_sdf = clamp(0.5 + signed_px / 10.0, 0.0, 1.0);
+  // Map [-7, +7] px into [0, 1] with 0.5 at the ice boundary.
+  let r_sdf = clamp(0.5 + signed_px / 14.0, 0.0, 1.0);
 
   // Smooth beveled thickness + gentle low-frequency terrace rings (avoids sub-pixel pebble shimmer).
-  let bevel = smoothstep(0.0, 4.5, signed_px);
-  let core_taper = 1.0 - 0.30 * clamp(length(vec2<f32>(f32(x - n / 2), f32(y - n / 2))) / f32(n / 2), 0.0, 1.0);
+  let bevel = smoothstep(0.0, 5.2, signed_px);
+  let core_taper = 1.0 - 0.30 * clamp(length(vec2<f32>(tx, ty)) / mid, 0.0, 1.0);
   let terrace = 0.96 + 0.04 * sin(age * 12.566);
   let g_thick = select(0.0, clamp(bevel * core_taper * terrace, 0.14, 1.0), frozen);
 
   // Subtle thin-film iridescence along growth seams without high-frequency speckle.
   let b_cav = select(0.0, clamp(edge_age_diff * 2.2 + (1.0 - bevel) * 0.25, 0.0, 1.0), frozen);
 
-  textureStore(out_tex, vec2<i32>(x, y), vec4<f32>(r_sdf, g_thick, b_cav, select(0.0, age, frozen)));
+  textureStore(out_tex, vec2<i32>(ox, oy), vec4<f32>(r_sdf, g_thick, b_cav, select(0.0, age, frozen)));
 }
