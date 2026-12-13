@@ -1151,6 +1151,8 @@ async function startWebGPU3D(canvas, myGen) {
   canvas.addEventListener('pointercancel', endGrab3D);
 
   let frameTimer = 0;
+  let lastDraw = 0;
+  const frameIntervalMs = 1000 / TARGET_FPS;
   const scheduleNext = (delayMs = 0) => {
     if (myGen !== state.renderGen) return;
     if (delayMs > 4) {
@@ -1173,7 +1175,13 @@ async function startWebGPU3D(canvas, myGen) {
       scheduleNext(120);
       return;
     }
+    const sinceLast = now - lastDraw;
+    if (sinceLast < frameIntervalMs - 2.0 && !state.dirty && !needsResize) {
+      scheduleNext(frameIntervalMs - sinceLast - 1.5);
+      return;
+    }
     resize();
+    lastDraw = now;
     state.dirty = false;
     const rawDt = (now - state.lastTime) * 0.001;
     state.lastTime = now;
@@ -1419,7 +1427,7 @@ async function startWebGPU3D(canvas, myGen) {
     }
 
     const elapsedMs = performance.now() - now;
-    scheduleNext(Math.max(0, 1000 / TARGET_FPS - elapsedMs - 2));
+    scheduleNext(Math.max(0, frameIntervalMs - elapsedMs - 2.0));
   }
 
   state.rafId = requestAnimationFrame(frame);
