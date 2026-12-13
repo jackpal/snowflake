@@ -35,6 +35,24 @@ fn hash_u32(v: u32) -> f32 {
   return f32(x & 0xffffu) / 65535.0;
 }
 
+fn is_rec_at(x: i32, y: i32, n: i32) -> bool {
+  let odd = (y & 1) == 1;
+  let ox = select(-1, 0, odd);
+  return (s_in[cell_idx(x, y, n)] >= 1.0)
+      || (s_in[cell_idx(x - 1, y, n)] >= 1.0)
+      || (s_in[cell_idx(x + 1, y, n)] >= 1.0)
+      || (s_in[cell_idx(x + ox, y - 1, n)] >= 1.0)
+      || (s_in[cell_idx(x + ox + 1, y - 1, n)] >= 1.0)
+      || (s_in[cell_idx(x + ox, y + 1, n)] >= 1.0)
+      || (s_in[cell_idx(x + ox + 1, y + 1, n)] >= 1.0);
+}
+
+// Free diffusible vapor u(x,y): 0 on receptive cells, s on non-receptive cells (Reiter 2005).
+fn u_at(x: i32, y: i32, n: i32) -> f32 {
+  if (is_rec_at(x, y, n)) { return 0.0; }
+  return s_in[cell_idx(x, y, n)];
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_step(@builtin(global_invocation_id) gid: vec3<u32>) {
   let n = i32(u.grid_size);
@@ -51,27 +69,31 @@ fn cs_step(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let odd = (y & 1) == 1;
   let ox = select(-1, 0, odd);
-  let n0 = s_in[cell_idx(x - 1, y, n)];
-  let n1 = s_in[cell_idx(x + 1, y, n)];
-  let n2 = s_in[cell_idx(x + ox, y - 1, n)];
-  let n3 = s_in[cell_idx(x + ox + 1, y - 1, n)];
-  let n4 = s_in[cell_idx(x + ox, y + 1, n)];
-  let n5 = s_in[cell_idx(x + ox + 1, y + 1, n)];
+  let rec = is_rec_at(x, y, n);
   let c = s_in[idx];
 
-  let is_rec = (c >= 1.0) || (n0 >= 1.0) || (n1 >= 1.0) || (n2 >= 1.0) || (n3 >= 1.0) || (n4 >= 1.0) || (n5 >= 1.0);
-  if (is_rec) {
-    // Receptive cell accumulates vapor from cloud + tiny organic symmetry-breaking jitter.
+  // Hexagonal Laplacian diffusion strictly on the free vapor field u.
+  let u_c = select(c, 0.0, rec);
+  let u_avg = (
+    u_at(x - 1, y, n) +
+    u_at(x + 1, y, n) +
+    u_at(x + ox, y - 1, n) +
+    u_at(x + ox + 1, y - 1, n) +
+    u_at(x + ox, y + 1, n) +
+    u_at(x + ox + 1, y + 1, n)
+  ) * (1.0 / 6.0);
+  let diffused = max(0.0, u_c + 0.5 * u.alpha * (u_avg - u_c));
+
+  if (rec) {
+    // Receptive cell binds vapor from the cloud + absorbs diffused vapor + gentle asymmetry jitter.
     let j = (hash_u32(idx ^ u.seed ^ (u.step_index * 1664525u)) * 2.0 - 1.0) * u.asym;
-    let next_s = c + u.gamma * (1.0 + j);
+    let next_s = c + u.gamma * (1.0 + j) + diffused;
     s_out[idx] = next_s;
     if (next_s >= 1.0 && age_buf[idx] <= 0.0001) {
       age_buf[idx] = clamp(f32(u.step_index + 1u) / max(1.0, f32(u.total_steps)), 0.01, 1.0);
     }
   } else {
-    // Non-receptive cell diffuses vapor strictly across its 6 hexagonal neighbors.
-    let avg = (n0 + n1 + n2 + n3 + n4 + n5) * (1.0 / 6.0);
-    s_out[idx] = max(0.0, c + u.alpha * 0.5 * (avg - c));
+    s_out[idx] = diffused;
   }
 }
 

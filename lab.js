@@ -18,10 +18,10 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=23';
+} from './gpu.js?v=24';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
-import { ReiterGrower } from './reiter_grower.js?v=1';
+import { ReiterGrower } from './reiter_grower.js?v=2';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 
@@ -196,9 +196,9 @@ function cycleShape(delta) {
 
 function growNewReiter() {
   state.reiterWantNew = true;
-  state.reiterGrowingLabel = 'Growing 0/220 steps…';
+  state.reiterGrowingLabel = 'Growing 0/320 steps…';
   if (state.reiterGrower && !state.reiterGrower.active) {
-    state.reiterGrower.beginJob(220);
+    state.reiterGrower.beginJob(320);
   }
   updateUI();
 }

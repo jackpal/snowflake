@@ -152,7 +152,7 @@ export class ReiterGrower {
   }
 
   /** Begin growing a brand-new unique Reiter crystal in the background (non-blocking). */
-  beginJob(totalSteps = 220) {
+  beginJob(totalSteps = 320) {
     const recipe = this._pickRecipe();
     const seed = (Math.random() * 0xffffffff) >>> 0;
     const beta0 = recipe.stages[0].beta;
