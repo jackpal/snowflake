@@ -410,11 +410,24 @@ export class BellsPlayer {
 
   stop() {
     this.playing = false;
+    this.paused = false;
     if (this.schedTimer) {
       clearInterval(this.schedTimer);
       this.schedTimer = null;
     }
     this.intermissionUntil = 0;
+  }
+
+  pause() {
+    if (!this.playing || !this.ctx || this.paused) return;
+    this.paused = true;
+    this.ctx.suspend?.();
+  }
+
+  resume() {
+    if (!this.playing || !this.ctx || !this.paused) return;
+    this.paused = false;
+    this.ctx.resume?.();
   }
 
   toggle() {

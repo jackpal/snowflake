@@ -19,7 +19,7 @@ import {
   createPostPipeline,
 } from './gpu.js?v=19';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
-import { BellsPlayer } from './core/bells_synth.js?v=32';
+import { BellsPlayer } from './core/bells_synth.js?v=33';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.
@@ -426,12 +426,22 @@ function bindUI() {
   document.getElementById('btn-pause').addEventListener('click', () => {
     state.paused = !state.paused;
     document.getElementById('btn-pause').textContent = state.paused ? 'Resume' : 'Pause';
-    if (state.paused && state.bells?.playing) state.bells.stop();
+    if (state.paused) {
+      if (state.bells?.playing) {
+        state.resumeMusicOnUnpause = true;
+        state.bells.pause();
+      }
+    } else if (state.resumeMusicOnUnpause) {
+      state.resumeMusicOnUnpause = false;
+      state.bells?.resume();
+    }
+    state.dirty = true;
     updateMusicUI(state.bells?.currentTitle() || '');
     bumpIdleChrome();
   });
   document.getElementById('btn-music').addEventListener('click', () => {
-    state.bells.toggle();
+    const playing = state.bells.toggle();
+    if (!playing) state.resumeMusicOnUnpause = false;
     updateMusicUI(state.bells.currentTitle());
     bumpIdleChrome();
   });
