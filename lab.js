@@ -18,7 +18,7 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=17';
+} from './gpu.js?v=18';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 
@@ -58,6 +58,7 @@ const state = {
   lastTime: performance.now(),
   wakeLock: null,
   backdropTarget: null,
+  neonEnterTime: 0,
 };
 
 function effectiveEngine() {
@@ -287,6 +288,7 @@ function bindControls(canvas) {
   });
   document.getElementById('btn-studio').addEventListener('click', () => {
     state.studioMode = (state.studioMode + 1) % STUDIOS.length;
+    if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
     updateUI();
   });
   btnPause.addEventListener('click', togglePause);
@@ -329,6 +331,7 @@ function bindControls(canvas) {
     }
     else if (e.key === 'm' || e.key === 'M') {
       state.studioMode = (state.studioMode + 1) % STUDIOS.length;
+    if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
       updateUI();
     } else if (e.key === ' ') togglePause();
     else if (e.key === 'h' || e.key === 'H') {
@@ -509,6 +512,9 @@ async function main() {
   const backdropData = new ArrayBuffer(32);
   const backdropF32 = new Float32Array(backdropData);
   const backdropU32 = new Uint32Array(backdropData);
+  const neonData = new ArrayBuffer(48);
+  const neonF32 = new Float32Array(neonData);
+  const neonU32 = new Uint32Array(neonData);
 
   const crystalData = new ArrayBuffer(96);
   const crystalF32 = new Float32Array(crystalData);
@@ -626,7 +632,20 @@ async function main() {
     backdropF32[6] = lz;
     backdropF32[7] = 0;
     const activeBg = state.studioMode === 4 ? neonBackdrop : backdrop;
-    device.queue.writeBuffer(activeBg.uniformBuffer, 0, backdropData);
+    if (state.studioMode === 4) {
+      neonF32[0] = backdropTarget.width;
+      neonF32[1] = backdropTarget.height;
+      neonF32[2] = phase;
+      neonU32[3] = state.studioMode;
+      neonF32[4] = lx;
+      neonF32[5] = ly;
+      neonF32[6] = lz;
+      neonF32[7] = 0;
+      neonF32[8] = Math.max(0, state.elapsed - state.neonEnterTime);
+      device.queue.writeBuffer(neonBackdrop.uniformBuffer, 0, neonData);
+    } else {
+      device.queue.writeBuffer(backdrop.uniformBuffer, 0, backdropData);
+    }
 
     const eng = effectiveEngine();
     const isHiResMode = eng === 'hires';

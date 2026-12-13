@@ -40,7 +40,7 @@ export async function initWebGPU(canvas) {
   return { adapter, device, context, format, hdrMode };
 }
 
-export const SHADER_VERSION = '17';
+export const SHADER_VERSION = '18';
 
 export async function loadShaderModule(device, url) {
   const sep = url.includes('?') ? '&' : '?';
@@ -286,7 +286,7 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
     addressModeV: 'clamp-to-edge',
   });
   const uniformBuffer = device.createBuffer({
-    size: 32,
+    size: 48,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
   const module = device.createShaderModule({
@@ -298,6 +298,10 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
         studio_mode: u32,
         light_dir: vec3<f32>,
         bell_pulse: f32,
+        neon_age: f32,
+        pad0: f32,
+        pad1: f32,
+        pad2: f32,
       };
       @group(0) @binding(0) var<uniform> u: NeonUniforms;
       @group(0) @binding(1) var neon_tex: texture_2d<f32>;
@@ -318,6 +322,51 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
         out.pos = vec4<f32>(p, 0.0, 1.0);
         out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
         return out;
+      }
+
+      // Authentic neon starter-ballast flicker-on curve: dark -> 2-3 quick blips -> solidly ON.
+      fn letter_power_on(age: f32, start_t: f32, seed: f32) -> f32 {
+        let dt = age - start_t;
+        if (dt <= 0.0) { return 0.0; }
+        if (dt >= 0.48) { return 1.0; }
+        let b1 = smoothstep(0.00, 0.02, dt) * (1.0 - smoothstep(0.05 + seed * 0.02, 0.08 + seed * 0.02, dt));
+        let b2 = smoothstep(0.12 + seed * 0.03, 0.14 + seed * 0.03, dt) * (1.0 - smoothstep(0.19 + seed * 0.03, 0.22 + seed * 0.03, dt));
+        let b3 = smoothstep(0.28 + seed * 0.02, 0.31 + seed * 0.02, dt) * (1.0 - smoothstep(0.35 + seed * 0.02, 0.38 + seed * 0.02, dt)) * step(0.35, seed);
+        let on = smoothstep(0.36 + seed * 0.05, 0.42 + seed * 0.05, dt);
+        return clamp(max(max(b1 * 0.85, b2 * 0.92), max(b3 * 0.78, on)), 0.0, 1.0);
+      }
+
+      // Map texture UV to per-letter warm-up gain using the exact letter layout of drawNeonTubeWord.
+      fn sign_warmup_mask(tex_uv: vec2<f32>, age: f32) -> f32 {
+        if (age > 2.6) { return 1.0; }
+        let x = tex_uv.x;
+        let y = tex_uv.y;
+        // Upper word: MERRY (5 letters, startX=93/1024, step=176/1024)
+        var merry_on = 0.0;
+        let m_starts = array<f32, 5>(0.22, 0.48, 0.34, 0.62, 0.40);
+        let m_seeds  = array<f32, 5>(0.15, 0.72, 0.41, 0.88, 0.26);
+        let m_x0 = 0.0908;
+        let m_step = 0.1719;
+        for (var i: i32 = 0; i < 5; i = i + 1) {
+          let lx = m_x0 + f32(i) * m_step + m_step * 0.5;
+          let half_w = m_step * 0.52;
+          let w = 1.0 - smoothstep(half_w - 0.018, half_w + 0.018, abs(x - lx));
+          let p = letter_power_on(age, m_starts[i], m_seeds[i]);
+          merry_on = max(merry_on, w * p);
+        }
+        // Lower word: CHRISTMAS (9 letters, I is narrow at index 3)
+        var xmas_on = 0.0;
+        let c_centers = array<f32, 9>(0.123, 0.222, 0.322, 0.399, 0.478, 0.577, 0.677, 0.776, 0.876);
+        let c_halfws  = array<f32, 9>(0.052, 0.052, 0.050, 0.032, 0.052, 0.052, 0.052, 0.052, 0.052);
+        let c_starts  = array<f32, 9>(1.30, 1.56, 1.42, 1.78, 1.36, 1.64, 1.48, 1.84, 1.52);
+        let c_seeds   = array<f32, 9>(0.62, 0.18, 0.85, 0.33, 0.74, 0.22, 0.91, 0.47, 0.55);
+        for (var j: i32 = 0; j < 9; j = j + 1) {
+          let w = 1.0 - smoothstep(c_halfws[j] - 0.016, c_halfws[j] + 0.016, abs(x - c_centers[j]));
+          let p = letter_power_on(age, c_starts[j], c_seeds[j]);
+          xmas_on = max(xmas_on, w * p);
+        }
+        let split = smoothstep(0.50, 0.56, y);
+        return mix(merry_on, xmas_on, split);
       }
 
       @fragment
@@ -348,6 +397,9 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
         let s8 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>(-px.x, -px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.07;
         var sign_rgb = s0 + s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8;
 
+        // Apply per-letter flicker-on startup sequence when entering Gemini Neon.
+        let warmup = sign_warmup_mask(uv, u.neon_age);
+
         // Gentle, independent neon tube breathing + rare soft transformer dips (never harsh strobing).
         let t = u.time_phase;
         let r_base = 0.94 + 0.05 * sin(t * 1.3 + 0.4) + 0.025 * sin(t * 6.7 + 1.1);
@@ -358,8 +410,8 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
         let g_hum = clamp(g_base * g_dip, 0.74, 1.06);
         let pulse = 1.0 + u.bell_pulse * 0.25;
         let vig = 1.0 - smoothstep(0.25, 0.95, length(in.uv - vec2<f32>(0.5)) * 1.45);
-        let base = vec3<f32>(0.008, 0.012, 0.024) + vec3<f32>(0.022, 0.010, 0.018) * vig;
-        sign_rgb = vec3<f32>(sign_rgb.r * r_hum, sign_rgb.g * g_hum, sign_rgb.b * mix(r_hum, g_hum, 0.5)) * (0.94 * pulse);
+        let base = vec3<f32>(0.008, 0.012, 0.024) + vec3<f32>(0.022, 0.010, 0.018) * vig * smoothstep(0.0, 2.2, u.neon_age);
+        sign_rgb = vec3<f32>(sign_rgb.r * r_hum, sign_rgb.g * g_hum, sign_rgb.b * mix(r_hum, g_hum, 0.5)) * (0.94 * pulse * warmup);
         return vec4<f32>(base + sign_rgb * vec3<f32>(1.15, 1.05, 1.05), 1.0);
       }
     `,

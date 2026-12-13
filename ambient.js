@@ -17,7 +17,7 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=17';
+} from './gpu.js?v=18';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { BellsPlayer } from './core/bells_synth.js?v=32';
 
@@ -44,6 +44,7 @@ const state = {
   rafId: 0,
   gpuDevice: null,
   switching: false,
+  neonEnterTime: 0,
 };
 
 function randomQuat() {
@@ -368,6 +369,7 @@ function bindUI() {
 
   document.getElementById('btn-studio').addEventListener('click', () => {
     state.studioMode = (state.studioMode + 1) % STUDIOS.length;
+    if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
     document.getElementById('btn-studio').textContent = STUDIOS[state.studioMode];
     bumpIdleChrome();
   });
@@ -835,6 +837,9 @@ async function startWebGPU3D(canvas, myGen) {
   const backdropData = new ArrayBuffer(32);
   const backdropF32 = new Float32Array(backdropData);
   const backdropU32 = new Uint32Array(backdropData);
+  const neonData = new ArrayBuffer(48);
+  const neonF32 = new Float32Array(neonData);
+  const neonU32 = new Uint32Array(neonData);
 
   const postData = new ArrayBuffer(32);
   const postF32 = new Float32Array(postData);
@@ -946,7 +951,20 @@ async function startWebGPU3D(canvas, myGen) {
     backdropF32[6] = lz;
     backdropF32[7] = state.bellPulse;
     const activeBg = state.studioMode === 4 ? neonBackdrop : backdrop;
-    device.queue.writeBuffer(activeBg.uniformBuffer, 0, backdropData);
+    if (state.studioMode === 4) {
+      neonF32[0] = backdropTarget.width;
+      neonF32[1] = backdropTarget.height;
+      neonF32[2] = phase;
+      neonU32[3] = state.studioMode;
+      neonF32[4] = lx;
+      neonF32[5] = ly;
+      neonF32[6] = lz;
+      neonF32[7] = state.bellPulse;
+      neonF32[8] = Math.max(0, state.elapsed - state.neonEnterTime);
+      device.queue.writeBuffer(neonBackdrop.uniformBuffer, 0, neonData);
+    } else {
+      device.queue.writeBuffer(backdrop.uniformBuffer, 0, backdropData);
+    }
 
     // Prepare each snowflake slot's own uniform buffer (avoids multi-draw overwrite race)
     const drawList = [];
