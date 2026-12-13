@@ -16,7 +16,7 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=11';
+} from './gpu.js?v=12';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 
@@ -226,7 +226,7 @@ async function ensureVolumeLoaded(meta) {
   if (!meta || !gpuRef || !volPipelineRef || state.volCache.has(meta.id)) return;
   state.volLoading = true;
   try {
-    const res = await fetch(`./assets/volumes/${meta.file}`, { cache: 'no-store' });
+    const res = await fetch(`./assets/volumes/${meta.file}`, { cache: 'force-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const bytes = new Uint8Array(await res.arrayBuffer());
     const tex = uploadVolumeTexture(gpuRef.device, bytes, meta.vx, meta.vy, meta.vz, meta.id);

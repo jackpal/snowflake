@@ -15,7 +15,7 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=11';
+} from './gpu.js?v=12';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { BellsPlayer } from './core/bells_synth.js?v=32';
 
@@ -421,6 +421,14 @@ async function main() {
   startDevChannels();
   requestWakeLock();
 
+  // Fetch atlas manifest in parallel with WebGPU init and shader loads to cut startup waterfall.
+  const manifestPromise = fetch('./assets/hires/manifest.json')
+    .then((res) => (res.ok ? res.json() : null))
+    .catch((err) => {
+      console.error('Failed to fetch atlas manifest', err);
+      return null;
+    });
+
   const canvas = document.getElementById('gpu-canvas');
   let gpu;
   try {
@@ -437,10 +445,11 @@ async function main() {
   });
 
   const sceneFormat = 'rgba16float';
-  const [backdropMod, hiresMod, postMod] = await Promise.all([
+  const [backdropMod, hiresMod, postMod, manifest] = await Promise.all([
     loadShaderModule(device, './shaders/backdrop_wool.wgsl'),
     loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl'),
     loadShaderModule(device, './shaders/post_hdr.wgsl'),
+    manifestPromise,
   ]);
 
   const backdrop = createBackdropPipeline(device, sceneFormat, backdropMod);
@@ -458,22 +467,16 @@ async function main() {
     makeSlot(true, 6, device, hires),
   ];
 
-  // Fetch shuffled 100-plate atlas manifest & populate all 7 slots evenly across the screen
-  try {
-    const res = await fetch('./assets/hires/manifest.json', { cache: 'no-store' });
-    const m = res.ok ? await res.json() : null;
-    if (m && Array.isArray(m.hires)) {
-      state.atlas = shuffle(m.hires.slice());
-      const aspect = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight);
-      const totalBg = state.slots.length - 1;
-      for (let i = 0; i < state.slots.length; i++) {
-        const slot = state.slots[i];
-        resetSlotPose(slot, aspect, true, i, totalBg);
-        assignNextCrystal(device, hires, slot);
-      }
+  // Populate all 7 slots evenly across the screen from the shuffled 100-plate atlas
+  if (manifest && Array.isArray(manifest.hires)) {
+    state.atlas = shuffle(manifest.hires.slice());
+    const aspect = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight);
+    const totalBg = state.slots.length - 1;
+    for (let i = 0; i < state.slots.length; i++) {
+      const slot = state.slots[i];
+      resetSlotPose(slot, aspect, true, i, totalBg);
+      assignNextCrystal(device, hires, slot);
     }
-  } catch (err) {
-    console.error('Failed to fetch atlas manifest', err);
   }
 
   let backdropTarget = null;

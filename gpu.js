@@ -40,8 +40,11 @@ export async function initWebGPU(canvas) {
   return { adapter, device, context, format, hdrMode };
 }
 
+export const SHADER_VERSION = '12';
+
 export async function loadShaderModule(device, url) {
-  const res = await fetch(url);
+  const sep = url.includes('?') ? '&' : '?';
+  const res = await fetch(`${url}${sep}v=${SHADER_VERSION}`);
   if (!res.ok) {
     throw new Error(`Failed to fetch shader ${url}: HTTP ${res.status}`);
   }
