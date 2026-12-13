@@ -38,6 +38,11 @@ const state = {
   bellPulse: 0,
   bells: null,
   backdropTarget: null,
+  activeMode: '3d', // '3d' | '2d'
+  renderGen: 0,
+  rafId: 0,
+  gpuDevice: null,
+  switching: false,
 };
 
 function randomQuat() {
@@ -373,10 +378,10 @@ function bindUI() {
       modeBtn.style.display = 'none';
     } else {
       modeBtn.addEventListener('click', () => {
-        const url = new URL(window.location.href);
-        if (inFallback) url.searchParams.delete('fallback');
-        else url.searchParams.set('fallback', '1');
-        window.location.href = url.toString();
+        if (state.switching) return;
+        const nextMode = state.activeMode === '2d' ? '3d' : '2d';
+        switchRenderMode(nextMode);
+        bumpIdleChrome();
       });
     }
   }
@@ -433,7 +438,72 @@ function bindUI() {
   bumpIdleChrome();
 }
 
-function startFallback2D(canvas, reason) {
+function replaceCanvas() {
+  const old = document.getElementById('gpu-canvas');
+  const fresh = document.createElement('canvas');
+  fresh.id = 'gpu-canvas';
+  fresh.style.cssText = old.style.cssText;
+  old.parentNode.replaceChild(fresh, old);
+  return fresh;
+}
+
+function stopActiveRenderer() {
+  state.renderGen++;
+  if (state.rafId) {
+    cancelAnimationFrame(state.rafId);
+    state.rafId = 0;
+  }
+  if (state.gpuDevice) {
+    const d = state.gpuDevice;
+    state.gpuDevice = null;
+    try { d.destroy(); } catch (_) {}
+  }
+  state.texCache.clear();
+  state.slots = [];
+  state.backdropTarget = null;
+}
+
+async function switchRenderMode(targetMode, reason = '') {
+  if (state.switching) return;
+  state.switching = true;
+  try {
+    stopActiveRenderer();
+    const myGen = state.renderGen;
+    const url = new URL(window.location.href);
+    const modeBtn = document.getElementById('btn-mode');
+    const studioBtn = document.getElementById('btn-studio');
+    const canvas = replaceCanvas();
+
+    if (targetMode === '2d' || !navigator.gpu) {
+      state.activeMode = '2d';
+      if (url.searchParams.get('fallback') !== '1') {
+        url.searchParams.set('fallback', '1');
+        window.history.replaceState(null, '', url.toString());
+      }
+      if (modeBtn) modeBtn.textContent = '3D Mode';
+      if (studioBtn) studioBtn.style.display = 'none';
+      startFallback2D(canvas, reason || '2D Canvas mode enabled.', myGen);
+    } else {
+      state.activeMode = '3d';
+      if (url.searchParams.has('fallback')) {
+        url.searchParams.delete('fallback');
+        window.history.replaceState(null, '', url.toString());
+      }
+      if (modeBtn) modeBtn.textContent = '2D Mode';
+      if (studioBtn) {
+        studioBtn.style.display = '';
+        studioBtn.textContent = STUDIOS[state.studioMode];
+      }
+      const heroMeta = document.getElementById('hero-meta');
+      if (heroMeta) heroMeta.textContent = 'Loading 100-plate snowflake atlas…';
+      await startWebGPU3D(canvas, myGen);
+    }
+  } finally {
+    state.switching = false;
+  }
+}
+
+function startFallback2D(canvas, reason, myGen) {
   const fb = document.getElementById('fallback');
   if (fb) fb.classList.add('hidden');
   const studioBtn = document.getElementById('btn-studio');
@@ -599,6 +669,7 @@ function startFallback2D(canvas, reason) {
   let last = performance.now();
   let elapsed = 0;
   function render2D(now) {
+    if (myGen !== state.renderGen) return;
     const dt = Math.min(Math.max((now - last) * 0.001, 0), 0.1);
     last = now;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -669,23 +740,12 @@ function startFallback2D(canvas, reason) {
       drawFlake(f, w, h, state.bellPulse);
     }
 
-    requestAnimationFrame(render2D);
+    state.rafId = requestAnimationFrame(render2D);
   }
-  requestAnimationFrame(render2D);
+  state.rafId = requestAnimationFrame(render2D);
 }
 
-async function main() {
-  bindUI();
-  startDevChannels();
-  requestWakeLock();
-
-  const canvas = document.getElementById('gpu-canvas');
-  const forceFallback = new URLSearchParams(window.location.search).get('fallback') === '1';
-  if (forceFallback || !navigator.gpu) {
-    startFallback2D(canvas, forceFallback ? 'Previewing 2D fallback mode.' : 'WebGPU is unavailable in this browser.');
-    return;
-  }
-
+async function startWebGPU3D(canvas, myGen) {
   // Fetch atlas manifest in parallel with WebGPU init and shader loads to cut startup waterfall.
   const manifestPromise = fetch('./assets/hires/manifest.json')
     .then((res) => (res.ok ? res.json() : null))
@@ -698,14 +758,28 @@ async function main() {
   try {
     gpu = await initWebGPU(canvas);
   } catch (err) {
-    startFallback2D(canvas, err.message);
+    if (myGen !== state.renderGen) return;
+    stopActiveRenderer();
+    state.activeMode = '2d';
+    const modeBtn = document.getElementById('btn-mode');
+    if (modeBtn) modeBtn.textContent = '3D Mode';
+    const studioBtn = document.getElementById('btn-studio');
+    if (studioBtn) studioBtn.style.display = 'none';
+    startFallback2D(replaceCanvas(), err.message, state.renderGen);
+    return;
+  }
+  if (myGen !== state.renderGen) {
+    try { gpu.device.destroy(); } catch (_) {}
     return;
   }
 
   const { device, context, format, hdrMode } = gpu;
+  state.gpuDevice = device;
   const statusPill = document.getElementById('status-pill');
   device.lost.then((info) => {
-    statusPill.textContent = `WebGPU lost: ${info.reason}`;
+    if (myGen === state.renderGen && statusPill) {
+      statusPill.textContent = `WebGPU lost: ${info.reason}`;
+    }
   });
 
   const sceneFormat = 'rgba16float';
@@ -715,6 +789,7 @@ async function main() {
     loadShaderModule(device, './shaders/post_hdr.wgsl'),
     manifestPromise,
   ]);
+  if (myGen !== state.renderGen) return;
 
   const backdrop = createBackdropPipeline(device, sceneFormat, backdropMod);
   const blit = createBlitPipeline(device, sceneFormat);
@@ -796,6 +871,7 @@ async function main() {
   }
 
   function frame(now) {
+    if (myGen !== state.renderGen) return;
     resize();
     const rawDt = (now - state.lastTime) * 0.001;
     state.lastTime = now;
@@ -1017,10 +1093,22 @@ async function main() {
       fpsFrames = 0;
     }
 
-    requestAnimationFrame(frame);
+    state.rafId = requestAnimationFrame(frame);
   }
 
-  requestAnimationFrame(frame);
+  state.rafId = requestAnimationFrame(frame);
+}
+
+async function main() {
+  bindUI();
+  startDevChannels();
+  requestWakeLock();
+  const forceFallback = new URLSearchParams(window.location.search).get('fallback') === '1';
+  if (forceFallback || !navigator.gpu) {
+    await switchRenderMode('2d', forceFallback ? 'Previewing 2D fallback mode.' : 'WebGPU is unavailable in this browser.');
+  } else {
+    await switchRenderMode('3d');
+  }
 }
 
 main();
