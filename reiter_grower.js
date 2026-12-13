@@ -35,10 +35,41 @@ const CLOUD_RECIPES = [
   {
     code: 'P1b-L',
     name: 'Live Stellar Plate',
+    isPlate: true,
     stages: [
       { frac: 0.38, beta: 0.68, gamma: 0.0100, alpha: 0.96 },
       { frac: 0.34, beta: 0.58, gamma: 0.0025, alpha: 1.00 },
       { frac: 0.28, beta: 0.66, gamma: 0.0075, alpha: 0.96 },
+    ],
+  },
+  {
+    code: 'P1a-L',
+    name: 'Live Hexagonal Plate',
+    isPlate: true,
+    stages: [
+      { frac: 0.40, beta: 0.80, gamma: 0.0240, alpha: 0.62 },
+      { frac: 0.35, beta: 0.78, gamma: 0.0200, alpha: 0.58 },
+      { frac: 0.25, beta: 0.82, gamma: 0.0280, alpha: 0.55 },
+    ],
+  },
+  {
+    code: 'P1c-L',
+    name: 'Live Sectored Plate',
+    isPlate: true,
+    stages: [
+      { frac: 0.34, beta: 0.74, gamma: 0.0160, alpha: 0.72 },
+      { frac: 0.36, beta: 0.62, gamma: 0.0040, alpha: 0.92 },
+      { frac: 0.30, beta: 0.76, gamma: 0.0200, alpha: 0.66 },
+    ],
+  },
+  {
+    code: 'P1b-H',
+    name: 'Live Hollow Terraced Plate',
+    isPlate: true,
+    stages: [
+      { frac: 0.32, beta: 0.78, gamma: 0.0220, alpha: 0.62 },
+      { frac: 0.36, beta: 0.54, gamma: 0.0014, alpha: 1.00 },
+      { frac: 0.32, beta: 0.82, gamma: 0.0280, alpha: 0.58 },
     ],
   },
 ];
@@ -132,11 +163,12 @@ export class ReiterGrower {
     return {
       code: base.code,
       name: base.name,
+      isPlate: !!base.isPlate,
       stages: base.stages.map((st) => ({
         frac: st.frac,
-        beta: Math.max(0.32, Math.min(0.76, jitter(st.beta, 0.05))),
-        gamma: Math.max(0.0008, Math.min(0.018, jitter(st.gamma, st.gamma * 0.35))),
-        alpha: Math.max(0.78, Math.min(1.04, jitter(st.alpha, 0.05))),
+        beta: Math.max(0.32, Math.min(0.90, jitter(st.beta, 0.04))),
+        gamma: Math.max(0.0006, Math.min(0.045, jitter(st.gamma, st.gamma * 0.25))),
+        alpha: Math.max(0.42, Math.min(1.04, jitter(st.alpha, 0.05))),
       })),
     };
   }
@@ -249,7 +281,7 @@ export class ReiterGrower {
       name: `${job.recipe.name} #${job.seed.toString(16).slice(0, 4).toUpperCase()}`,
       texture,
       view,
-      max_half_z: 0.068,
+      max_half_z: job.recipe.isPlate ? 0.095 : 0.068,
       cells: this.totalCells,
       isLiveReiter: true,
     };
