@@ -11,17 +11,18 @@ import {
   createHdrTarget,
   createBackdropPipeline,
   createBlitPipeline,
+  createNeonBackdropPipeline,
   createCrystalPipeline,
   createVolumePipeline,
   uploadVolumeTexture,
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=14';
+} from './gpu.js?v=15';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 
-const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree'];
+const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 
 const INITIAL_QUAT = quatNormalize(
   quatMul(quatFromAxisAngle([0, 1, 0], 0.22), quatFromAxisAngle([1, 0, 0], 0.36))
@@ -482,6 +483,7 @@ async function main() {
 
   const backdrop = createBackdropPipeline(device, sceneFormat, backdropMod);
   const blit = createBlitPipeline(device, sceneFormat);
+  const neonBackdrop = createNeonBackdropPipeline(device, sceneFormat);
   const crystal = createCrystalPipeline(device, sceneFormat, crystalMod);
   const volume = createVolumePipeline(device, sceneFormat, volumeMod);
   volPipelineRef = volume;
@@ -623,7 +625,8 @@ async function main() {
     backdropF32[5] = ly;
     backdropF32[6] = lz;
     backdropF32[7] = 0;
-    device.queue.writeBuffer(backdrop.uniformBuffer, 0, backdropData);
+    const activeBg = state.studioMode === 4 ? neonBackdrop : backdrop;
+    device.queue.writeBuffer(activeBg.uniformBuffer, 0, backdropData);
 
     const eng = effectiveEngine();
     const isHiResMode = eng === 'hires';
@@ -734,8 +737,8 @@ async function main() {
         storeOp: 'store',
       }],
     });
-    bgPass.setPipeline(backdrop.pipeline);
-    bgPass.setBindGroup(0, backdrop.bindGroup);
+    bgPass.setPipeline(activeBg.pipeline);
+    bgPass.setBindGroup(0, activeBg.bindGroup);
     bgPass.draw(3);
     bgPass.end();
 

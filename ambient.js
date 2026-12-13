@@ -13,14 +13,15 @@ import {
   createHdrTarget,
   createBackdropPipeline,
   createBlitPipeline,
+  createNeonBackdropPipeline,
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=14';
+} from './gpu.js?v=15';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { BellsPlayer } from './core/bells_synth.js?v=32';
 
-const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree'];
+const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 
 const state = {
   studioMode: 3, // Default: Christmas Tree W-garland bokeh
@@ -793,6 +794,7 @@ async function startWebGPU3D(canvas, myGen) {
 
   const backdrop = createBackdropPipeline(device, sceneFormat, backdropMod);
   const blit = createBlitPipeline(device, sceneFormat);
+  const neonBackdrop = createNeonBackdropPipeline(device, sceneFormat);
   const hires = createHiResPipeline(device, sceneFormat, hiresMod);
   const post = createPostPipeline(device, sceneFormat, format, postMod);
 
@@ -939,7 +941,8 @@ async function startWebGPU3D(canvas, myGen) {
     backdropF32[5] = ly;
     backdropF32[6] = lz;
     backdropF32[7] = state.bellPulse;
-    device.queue.writeBuffer(backdrop.uniformBuffer, 0, backdropData);
+    const activeBg = state.studioMode === 4 ? neonBackdrop : backdrop;
+    device.queue.writeBuffer(activeBg.uniformBuffer, 0, backdropData);
 
     // Prepare each snowflake slot's own uniform buffer (avoids multi-draw overwrite race)
     const drawList = [];
@@ -1005,8 +1008,8 @@ async function startWebGPU3D(canvas, myGen) {
         storeOp: 'store',
       }],
     });
-    bgPass.setPipeline(backdrop.pipeline);
-    bgPass.setBindGroup(0, backdrop.bindGroup);
+    bgPass.setPipeline(activeBg.pipeline);
+    bgPass.setBindGroup(0, activeBg.bindGroup);
     bgPass.draw(3);
     bgPass.end();
 

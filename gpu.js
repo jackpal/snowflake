@@ -40,7 +40,7 @@ export async function initWebGPU(canvas) {
   return { adapter, device, context, format, hdrMode };
 }
 
-export const SHADER_VERSION = '14';
+export const SHADER_VERSION = '15';
 
 export async function loadShaderModule(device, url) {
   const sep = url.includes('?') ? '&' : '?';
@@ -149,6 +149,171 @@ export function createBlitPipeline(device, sceneFormat) {
     });
   }
   return { pipeline, sampler, makeBindGroup };
+}
+
+// Generates a soft out-of-focus neon script sign texture ("Merry" in red, "Christmas" in green).
+export function createNeonBackdropPipeline(device, sceneFormat) {
+  const W = 1024;
+  const H = 512;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d');
+
+  // Deep nocturnal window base
+  ctx.fillStyle = '#03050b';
+  ctx.fillRect(0, 0, W, H);
+
+  const font = 'italic 600 132px "Snell Roundhand", "Zapfino", "Brush Script MT", "Segoe Script", "Apple Chancery", cursive';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = font;
+
+  // Helper to paint an out-of-focus glowing neon tube word via layered halos + hot core.
+  function drawNeonWord(text, y, glowColor, midColor, coreColor, blurScale) {
+    // Wide ambient wall wash (no filter dependency)
+    for (const [blur, alpha] of [[78, 0.34], [46, 0.42], [26, 0.50]]) {
+      ctx.save();
+      ctx.shadowColor = glowColor;
+      ctx.shadowBlur = blur * blurScale;
+      ctx.fillStyle = midColor;
+      ctx.globalAlpha = alpha;
+      ctx.fillText(text, W * 0.5, y);
+      ctx.restore();
+    }
+    // Soft out-of-focus tube body
+    ctx.save();
+    if ('filter' in ctx) ctx.filter = 'blur(7px)';
+    ctx.fillStyle = midColor;
+    ctx.globalAlpha = 0.92;
+    ctx.fillText(text, W * 0.5, y);
+    ctx.restore();
+    // Defocused luminous core
+    ctx.save();
+    if ('filter' in ctx) ctx.filter = 'blur(4.5px)';
+    ctx.fillStyle = coreColor;
+    ctx.globalAlpha = 0.85;
+    ctx.fillText(text, W * 0.5, y);
+    ctx.restore();
+  }
+
+  // Cheat artistically: red neon for "Merry", emerald green neon for "Christmas".
+  drawNeonWord('Merry', H * 0.34, 'rgb(255, 22, 36)', 'rgb(255, 48, 56)', 'rgb(255, 200, 205)', 1.0);
+  ctx.font = 'italic 600 124px "Snell Roundhand", "Zapfino", "Brush Script MT", "Segoe Script", "Apple Chancery", cursive';
+  drawNeonWord('Christmas', H * 0.67, 'rgb(18, 245, 96)', 'rgb(32, 235, 112)', 'rgb(205, 255, 220)', 1.0);
+
+  const texture = device.createTexture({
+    label: 'gemini_neon_sign',
+    size: [W, H, 1],
+    format: 'rgba8unorm',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  device.queue.copyExternalImageToTexture(
+    { source: c },
+    { texture },
+    [W, H],
+  );
+
+  const sampler = device.createSampler({
+    magFilter: 'linear',
+    minFilter: 'linear',
+    addressModeU: 'clamp-to-edge',
+    addressModeV: 'clamp-to-edge',
+  });
+  const uniformBuffer = device.createBuffer({
+    size: 32,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const module = device.createShaderModule({
+    label: 'backdrop_gemini_neon',
+    code: `
+      struct NeonUniforms {
+        resolution: vec2<f32>,
+        time_phase: f32,
+        studio_mode: u32,
+        light_dir: vec3<f32>,
+        bell_pulse: f32,
+      };
+      @group(0) @binding(0) var<uniform> u: NeonUniforms;
+      @group(0) @binding(1) var neon_tex: texture_2d<f32>;
+      @group(0) @binding(2) var neon_samp: sampler;
+
+      struct VsOut {
+        @builtin(position) pos: vec4<f32>,
+        @location(0) uv: vec2<f32>,
+      };
+
+      @vertex
+      fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+        let p = vec2<f32>(
+          select(-1.0, 3.0, vid == 1u),
+          select(-1.0, 3.0, vid == 2u),
+        );
+        var out: VsOut;
+        out.pos = vec4<f32>(p, 0.0, 1.0);
+        out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+        return out;
+      }
+
+      @fragment
+      fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+        let aspect = u.resolution.x / max(u.resolution.y, 1.0);
+        let tex_aspect = 2.0; // 1024x512
+        var uv = in.uv - vec2<f32>(0.5);
+        // Fit nicely on both widescreen 5K displays and portrait phones
+        if (aspect >= tex_aspect) {
+          uv.x = uv.x * (aspect / tex_aspect) * 1.18;
+          uv.y = uv.y * 1.18;
+        } else {
+          uv.x = uv.x * 1.12;
+          uv.y = uv.y * (tex_aspect / aspect) * 1.12;
+        }
+        uv = uv + vec2<f32>(0.5);
+
+        // Soft 9-tap defocus kernel amplifies the dreamy out-of-focus bokeh feel
+        let px = vec2<f32>(0.0045, 0.009);
+        let s0 = textureSampleLevel(neon_tex, neon_samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.24;
+        let s1 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>( px.x,  0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.12;
+        let s2 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>(-px.x,  0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.12;
+        let s3 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>( 0.0,  px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.12;
+        let s4 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>( 0.0, -px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.12;
+        let s5 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>( px.x,  px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.07;
+        let s6 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>(-px.x,  px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.07;
+        let s7 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>( px.x, -px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.07;
+        let s8 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>(-px.x, -px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.07;
+        var sign_rgb = s0 + s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8;
+
+        // Subtle dark winter glow behind the sign + gentle neon tube warmth & bell pulse
+        let r_hum = 0.96 + 0.04 * sin(u.time_phase * 2.1 + 0.4);
+        let g_hum = 0.96 + 0.04 * sin(u.time_phase * 1.7 + 2.2);
+        let pulse = 1.0 + u.bell_pulse * 0.25;
+        let vig = 1.0 - smoothstep(0.25, 0.95, length(in.uv - vec2<f32>(0.5)) * 1.45);
+        let base = vec3<f32>(0.008, 0.012, 0.024) + vec3<f32>(0.022, 0.010, 0.018) * vig;
+        sign_rgb = vec3<f32>(sign_rgb.r * r_hum, sign_rgb.g * g_hum, sign_rgb.b) * (0.92 * pulse);
+        return vec4<f32>(base + sign_rgb * vec3<f32>(1.15, 1.05, 1.05), 1.0);
+      }
+    `,
+  });
+  const pipeline = device.createRenderPipeline({
+    label: 'backdrop_gemini_neon',
+    layout: 'auto',
+    vertex: { module, entryPoint: 'vs_main' },
+    fragment: {
+      module,
+      entryPoint: 'fs_main',
+      targets: [{ format: sceneFormat }],
+    },
+    primitive: { topology: 'triangle-list' },
+  });
+  const bindGroup = device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuffer } },
+      { binding: 1, resource: texture.createView() },
+      { binding: 2, resource: sampler },
+    ],
+  });
+  return { pipeline, bindGroup, uniformBuffer, texture };
 }
 
 export function createCrystalPipeline(device, sceneFormat, module) {

@@ -218,6 +218,17 @@ fn eval_environment(dir: vec3<f32>, studio: u32, edge_var: f32) -> vec3<f32> {
     return pine_amb + crisp_key + key_halo + cool_rim + back_glint + colored_glint + ruby_rim;
   }
 
+  if (studio == 4u) {
+    // Gemini Neon: crisp white key + glowing red ("Merry") top rim & emerald green ("Christmas") lower rim.
+    let pulse = 1.0 + u.bell_pulse * 0.45;
+    let crisp_key = vec3<f32>(12.0, 11.6, 11.2) * spec_lobe_aa(d, l_key, 32.0, edge_var) * pulse;
+    let neon_red = vec3<f32>(6.5, 0.45, 0.55) * spec_lobe_aa(d, normalize(vec3<f32>(-0.35, 0.80, -0.35)), 6.5, edge_var) * pulse;
+    let neon_green = vec3<f32>(0.42, 6.2, 1.85) * spec_lobe_aa(d, normalize(vec3<f32>(0.35, -0.78, -0.35)), 6.5, edge_var) * pulse;
+    let cool_edge = vec3<f32>(1.8, 2.8, 4.8) * spec_lobe_aa(d, l_rim, 16.0, edge_var) * 0.70;
+    let amb = vec3<f32>(0.014, 0.018, 0.024);
+    return amb + crisp_key + neon_red + neon_green + cool_edge;
+  }
+
   let sky_t = smoothstep(-0.25, 0.85, d.y);
   let sky = mix(vec3<f32>(0.05, 0.09, 0.20), vec3<f32>(0.58, 0.98, 1.85), sky_t);
   let key_spec = vec3<f32>(14.0, 10.2, 6.4) * spec_lobe_aa(d, l_key, 26.0, edge_var);
