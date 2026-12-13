@@ -18,12 +18,12 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=21';
+} from './gpu.js?v=22';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=35';
 import { ReiterGrower } from './reiter_grower.js?v=1';
-import { mountLab } from './lab.js?v=40';
+import { mountLab } from './lab.js?v=41';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.
@@ -1585,9 +1585,9 @@ async function startWebGPU3D(canvas, myGen) {
 
     if (!state.paused) {
       state.elapsed += dt;
-      // Grow the next unique live Reiter crystal entirely on the GPU while queue has room.
-      if (state.reiterGrower && state.reiterQueue.length < 4) {
-        const grown = state.reiterGrower.tick(20);
+      // Grow the next unique live Reiter crystal gently on the GPU after startup settles.
+      if (state.reiterGrower && state.elapsed > 1.5 && state.reiterQueue.length < 2) {
+        const grown = state.reiterGrower.tick(4);
         if (grown) state.reiterQueue.push(grown);
       }
       // Gentle pairwise separation between background flakes so cross-winds don't clump them

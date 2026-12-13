@@ -91,12 +91,12 @@ fn cs_bake_hd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let frozen = s_in[idx] >= 1.0;
   let age = age_buf[idx];
 
-  // Local 13x13 chamfer search (radius 6 px) for smooth signed distance without CPU readback.
-  var min_d2 = 49.0;
+  // Local 9x9 chamfer search (radius 4 px) for smooth signed distance with zero CPU readback.
+  var min_d2 = 25.0;
   var edge_age_diff = 0.0;
-  for (var dy: i32 = -6; dy <= 6; dy = dy + 1) {
+  for (var dy: i32 = -4; dy <= 4; dy = dy + 1) {
     let sy = clamp(y + dy, 0, n - 1);
-    for (var dx: i32 = -6; dx <= 6; dx = dx + 1) {
+    for (var dx: i32 = -4; dx <= 4; dx = dx + 1) {
       let sx = clamp(x + dx, 0, n - 1);
       let s_idx = u32(sy * n + sx);
       let s_frz = s_in[s_idx] >= 1.0;
@@ -115,8 +115,8 @@ fn cs_bake_hd(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let dist_px = sqrt(min_d2);
   let signed_px = select(-dist_px, dist_px, frozen);
-  // Map [-7, +7] px into [0, 1] with 0.5 at the ice boundary.
-  let r_sdf = clamp(0.5 + signed_px / 14.0, 0.0, 1.0);
+  // Map [-5, +5] px into [0, 1] with 0.5 at the ice boundary.
+  let r_sdf = clamp(0.5 + signed_px / 10.0, 0.0, 1.0);
 
   // Smooth beveled thickness + subtle growth-stage terrace rings for 3D sculptural relief.
   let bevel = smoothstep(0.0, 3.8, signed_px);

@@ -574,15 +574,13 @@ fn calc_normal(p: vec3<f32>) -> vec3<f32> {
   );
 }
 
-// 3-tap SDF ambient occlusion for crisp sculptural relief inside cavities & branch junctions
+// 2-tap SDF ambient occlusion for crisp sculptural relief inside cavities & branch junctions
 fn calc_ao_3d(p: vec3<f32>, n: vec3<f32>) -> f32 {
-  let d1 = map_crystal(p + n * 0.018).x;
-  let d2 = map_crystal(p + n * 0.050).x;
-  let d3 = map_crystal(p + n * 0.105).x;
-  let occ = max(0.0, 0.018 - d1) * 16.0
-          + max(0.0, 0.050 - d2) * 7.0
-          + max(0.0, 0.105 - d3) * 3.0;
-  return clamp(1.0 - occ * 0.60, 0.30, 1.0);
+  let d1 = map_crystal(p + n * 0.022).x;
+  let d2 = map_crystal(p + n * 0.075).x;
+  let occ = max(0.0, 0.022 - d1) * 14.0
+          + max(0.0, 0.075 - d2) * 5.0;
+  return clamp(1.0 - occ * 0.62, 0.30, 1.0);
 }
 
 fn fresnel_schlick(cos_theta: f32, n1: f32, n2: f32) -> f32 {
@@ -629,15 +627,15 @@ fn spec_lobe_aa(d: vec3<f32>, l: vec3<f32>, k: f32, edge_var: f32) -> f32 {
 
 fn eval_environment(dir: vec3<f32>, studio: u32, edge_var: f32) -> vec3<f32> {
   let d = normalize(dir);
-  let l_key = normalize(u.light_dir);
-  let l_rim = normalize(vec3<f32>(-0.75, 0.52, -0.4));
-  let l_back = normalize(vec3<f32>(0.25, -0.45, -0.85));
+  let l_key = u.light_dir;
+  let l_rim = vec3<f32>(-0.7529, 0.5220, -0.4016);
+  let l_back = vec3<f32>(0.2516, -0.4528, -0.8553);
 
   if (studio == 1u) {
     // PBR Libbrecht Dark-Field: dual opposing high-intensity oblique condenser LEDs
     let sapphire = vec3<f32>(0.55, 1.95, 5.80) * spec_lobe_aa(d, l_rim, 4.5, edge_var);
     let rose_gold = vec3<f32>(6.20, 2.25, 1.15) * spec_lobe_aa(d, l_key, 4.5, edge_var);
-    let crisp_edge = vec3<f32>(7.50, 7.90, 8.60) * spec_lobe_aa(d, normalize(vec3<f32>(0.0, 1.0, -0.35)), 20.0, edge_var) * 1.45;
+    let crisp_edge = vec3<f32>(7.50, 7.90, 8.60) * spec_lobe_aa(d, vec3<f32>(0.0, 0.9439, -0.3304), 20.0, edge_var) * 1.45;
     let ring = smoothstep(0.15, 0.55, abs(d.z)) * smoothstep(0.95, 0.4, abs(d.z)) * vec3<f32>(0.28, 0.52, 0.95);
     return sapphire + rose_gold + crisp_edge + ring;
   }
@@ -713,35 +711,26 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
   var max_slope = 0.0;
 
   var bounces = 0;
+  let slab_span = max(0.05, t_exit - t_enter);
 
-  for (var bounce: i32 = 0; bounce < 4; bounce = bounce + 1) {
+  for (var bounce: i32 = 0; bounce < 3; bounce = bounce + 1) {
     var t = 0.0;
     var hit = false;
     var film_mask = 0.0;
-    let step_limit = select(64, 40, bounce > 0);
+    let step_limit = select(36, 18, bounce > 0);
 
     for (var i: i32 = 0; i < step_limit; i = i + 1) {
       let cur = p + dir * t;
       let res = map_crystal(cur);
       let sdist = select(res.x, -res.x, inside);
-      if (abs(sdist) < 0.0020) {
-        // 2 analytic Newton/plane refinement steps eliminate step-quantization shimmer
-        var rp = cur;
-        for (var ref_i: i32 = 0; ref_i < 2; ref_i = ref_i + 1) {
-          let rn = calc_normal(rp);
-          let rr = map_crystal(rp);
-          let rd_s = select(rr.x, -rr.x, inside);
-          let denom = dot(select(rn, -rn, inside), dir);
-          let step_n = clamp(rd_s / select(denom, -0.1, abs(denom) < 0.1), -0.008, 0.008);
-          rp = rp - dir * step_n;
-        }
-        p = rp;
-        film_mask = map_crystal(rp).y;
+      if (abs(sdist) < 0.0024) {
+        p = cur;
+        film_mask = res.y;
         hit = true;
         break;
       }
-      t = t + max(sdist * 0.90, 0.0032);
-      if (t > 2.8 || (i > 4 && length(cur) > 1.30)) {
+      t = t + max(sdist * 0.95, 0.0042);
+      if ((bounce == 0 && t > slab_span) || t > 2.4 || (i > 3 && dot(cur, cur) > 1.69)) {
         break;
       }
     }
