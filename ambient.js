@@ -254,6 +254,100 @@ function resetSlotPose(slot, aspect, initial = false, staggerIdx = 0, totalBg = 
   slot.quat = randomQuat();
 }
 
+// Downsample the 512x512 SDF R-channel into a compact 64x64 Uint8Array for exact shape hit-testing.
+function buildSdfHitGrid(rgbaBytes, size, gridSize = 64) {
+  const grid = new Uint8Array(gridSize * gridSize);
+  const step = size / gridSize;
+  for (let gy = 0; gy < gridSize; gy++) {
+    const sy = Math.min(size - 1, Math.floor((gy + 0.5) * step));
+    for (let gx = 0; gx < gridSize; gx++) {
+      const sx = Math.min(size - 1, Math.floor((gx + 0.5) * step));
+      grid[gy * gridSize + gx] = rgbaBytes[(sy * size + sx) * 4];
+    }
+  }
+  return { grid, gridSize };
+}
+
+function rotateVecByQuat(v, q) {
+  const uq = [q[0], q[1], q[2]];
+  const qw = q[3];
+  const tx = 2 * (uq[1] * v[2] - uq[2] * v[1]);
+  const ty = 2 * (uq[2] * v[0] - uq[0] * v[2]);
+  const tz = 2 * (uq[0] * v[1] - uq[1] * v[0]);
+  return [
+    v[0] + qw * tx + (uq[1] * tz - uq[2] * ty),
+    v[1] + qw * ty + (uq[2] * tx - uq[0] * tz),
+    v[2] + qw * tz + (uq[0] * ty - uq[1] * tx),
+  ];
+}
+
+// Exact ray-plane intersection against the crystal's rotated z=0 plane + 64x64 SDF silhouette test.
+function hitTest3DFlake(slot, ndcX, ndcY) {
+  if (!slot.meta) return false;
+  const cx = slot.x + Math.sin(state.elapsed * slot.swayFreq + slot.phase) * slot.swayAmp;
+  const cy = slot.y + Math.cos(state.elapsed * slot.swayFreq * 0.63 + slot.phase * 1.7) * (slot.swayAmp * 0.22);
+  const rad = projectedRadius(slot.scale) * 1.05;
+  if (Math.hypot(ndcX - cx, ndcY - cy) > rad) return false;
+
+  const entry = state.texCache.get(slot.meta.id);
+  const hitGrid = entry?.hitGrid;
+  if (!hitGrid) return Math.hypot(ndcX - cx, ndcY - cy) <= rad * 0.85;
+
+  // Match crystal_hires_raytrace.wgsl camera math exactly.
+  const camPos = [0, 0, 2.35 / Math.max(slot.scale, 0.12)];
+  const dx = (ndcX - cx) * 0.62;
+  const dy = (ndcY - cy) * 0.62;
+  const dz = -1.0;
+  const dl = Math.hypot(dx, dy, dz) || 1;
+  const ro = rotateVecByQuat(camPos, slot.quat);
+  const rd = rotateVecByQuat([dx / dl, dy / dl, dz / dl], slot.quat);
+
+  let px, py;
+  if (Math.abs(rd[2]) > 0.03) {
+    const t = -ro[2] / rd[2];
+    if (t < 0) return false;
+    px = ro[0] + rd[0] * t;
+    py = ro[1] + rd[1] * t;
+  } else {
+    // Almost edge-on: project closest point to slab center.
+    const t = -(ro[0] * rd[0] + ro[1] * rd[1]);
+    px = ro[0] + rd[0] * t;
+    py = ro[1] + rd[1] * t;
+    const hz = Math.max(slot.meta.max_half_z || 0.08, 0.05) + 0.05;
+    if (Math.abs(ro[2] + rd[2] * t) > hz) return false;
+  }
+  if (Math.abs(px) > 1.04 || Math.abs(py) > 1.04) return false;
+  const gx = Math.max(0, Math.min(hitGrid.gridSize - 1, Math.floor((px * 0.5 + 0.5) * hitGrid.gridSize)));
+  const gy = Math.max(0, Math.min(hitGrid.gridSize - 1, Math.floor((py * 0.5 + 0.5) * hitGrid.gridSize)));
+  // SDF encoding: 128 = exact edge, >128 = inside ice; allow ~4px grab tolerance on thin tips.
+  return hitGrid.grid[gy * hitGrid.gridSize + gx] >= 112;
+}
+
+// Precise 6-fold wedge hit test for procedural 2D snowflakes.
+function hitTest2DFlake(f, px, py, w, h, scaleFactor) {
+  const s = f.size * (f.isHero ? Math.max(0.45, Math.min(1.45, scaleFactor * 0.92)) : Math.min(1.25, scaleFactor * 0.95 + 0.32));
+  const dx = (px - f.x) * w;
+  const dy = (py - f.y) * h;
+  const dist = Math.hypot(dx, dy);
+  if (dist > s * 1.08) return false;
+  if (dist < s * 0.24) return true;
+  // Rotate into flake-local coords and fold into 1/12 symmetry wedge [0, pi/6].
+  let theta = Math.atan2(dy, dx) - f.angle + Math.PI * 0.5;
+  const sector = Math.PI / 3;
+  theta = ((theta % sector) + sector) % sector;
+  if (theta > sector * 0.5) theta = sector - theta;
+  const perp = dist * Math.sin(theta);
+  const along = dist * Math.cos(theta);
+  const tol = Math.max(10, s * (f.isHero ? 0.08 : 0.14));
+  if (f.kind === 2) {
+    // Sectored hexagonal plate envelope
+    return perp <= along * 0.36 + tol;
+  }
+  // Main stem or dendritic side-branch envelope
+  if (perp <= tol) return true;
+  return along >= s * 0.16 && along <= s * 0.96 && perp <= s * (f.isHero ? 0.34 : 0.30) * (1.12 - along / (s * 1.15)) + tol;
+}
+
 async function ensureTextureLoaded(device, meta) {
   if (!meta) return null;
   if (state.texCache.has(meta.id)) return state.texCache.get(meta.id);
@@ -265,7 +359,9 @@ async function ensureTextureLoaded(device, meta) {
   } else {
     ab = await res.arrayBuffer();
   }
-  const tex = uploadHiResTexture(device, new Uint8Array(ab), meta.size, meta.id);
+  const rgbaBytes = new Uint8Array(ab);
+  const tex = uploadHiResTexture(device, rgbaBytes, meta.size, meta.id);
+  tex.hitGrid = buildSdfHitGrid(rgbaBytes, meta.size, 64);
   state.texCache.set(meta.id, tex);
   // Keep VRAM bounded (~14 MB) across overnight runs through the 100-plate atlas
   if (state.texCache.size > 14) {
@@ -736,7 +832,36 @@ function startFallback2D(canvas, reason, myGen) {
     ctx.restore();
   }
 
-  // Grab & fling interaction for 2D snowflakes (mouse and touch)
+  // Shape-accurate grab, fling, and two-finger rotate/pinch-zoom for 2D snowflakes.
+  const ptrs2D = new Map();
+  let pinch2D = null;
+  const pick2D = (p) => {
+    const scaleFactor = Math.min(p.w, p.h) / 760;
+    for (let i = flakes.length - 1; i >= 0; i--) {
+      if (hitTest2DFlake(flakes[i], p.x, p.y, p.w, p.h, scaleFactor)) return flakes[i];
+    }
+    return null;
+  };
+  const startPinch2D = (targetItem) => {
+    const pts = [...ptrs2D.values()];
+    if (pts.length < 2 || !targetItem) return;
+    const dx = pts[1].x - pts[0].x;
+    const dy = pts[1].y - pts[0].y;
+    const midX = (pts[0].x + pts[1].x) * 0.5;
+    const midY = (pts[0].y + pts[1].y) * 0.5;
+    pinch2D = {
+      item: targetItem,
+      dist: Math.max(0.02, Math.hypot(dx * pts[0].w, dy * pts[0].h)),
+      angle: Math.atan2(dy * pts[0].h, dx * pts[0].w),
+      size: targetItem.size,
+      flakeAngle: targetItem.angle,
+      offX: targetItem.x - midX,
+      offY: targetItem.y - midY,
+    };
+    targetItem.flingVx = 0;
+    targetItem.flingVy = 0;
+    targetItem.flingSpin = 0;
+  };
   c2d.style.touchAction = 'none';
   c2d.style.cursor = 'grab';
   const to2D = (e) => {
@@ -751,13 +876,22 @@ function startFallback2D(canvas, reason, myGen) {
   c2d.addEventListener('pointerdown', (e) => {
     if (myGen !== state.renderGen) return;
     const p = to2D(e);
-    const scaleFactor = Math.min(p.w, p.h) / 760;
-    for (let i = flakes.length - 1; i >= 0; i--) {
-      const f = flakes[i];
-      const rad = f.size * (f.isHero ? Math.max(0.45, Math.min(1.45, scaleFactor * 0.92)) : Math.min(1.25, scaleFactor * 0.95 + 0.32)) * 0.85;
-      const dist = Math.hypot((p.x - f.x) * p.w, (p.y - f.y) * p.h);
-      if (dist <= rad) {
-        c2d.setPointerCapture?.(e.pointerId);
+    ptrs2D.set(e.pointerId, p);
+    c2d.setPointerCapture?.(e.pointerId);
+    if (ptrs2D.size === 2) {
+      const target = (state.grab?.mode === '2d' ? state.grab.item : null) || pick2D({
+        x: ([...ptrs2D.values()][0].x + [...ptrs2D.values()][1].x) * 0.5,
+        y: ([...ptrs2D.values()][0].y + [...ptrs2D.values()][1].y) * 0.5,
+        w: p.w, h: p.h,
+      }) || flakes[flakes.length - 1];
+      startPinch2D(target);
+      state.grab = null;
+      state.dirty = true;
+      return;
+    }
+    if (ptrs2D.size === 1) {
+      const f = pick2D(p);
+      if (f) {
         c2d.style.cursor = 'grabbing';
         state.grab = { mode: '2d', item: f, pointerId: e.pointerId, offX: f.x - p.x, offY: f.y - p.y, lx: p.x, ly: p.y, lt: performance.now(), vx: 0, vy: 0 };
         f.flingVx = 0;
@@ -765,14 +899,30 @@ function startFallback2D(canvas, reason, myGen) {
         const sizeNorm = f.isHero ? 1.0 : (f.tier === 'large' ? 0.65 : 0.25);
         state.bells?.playGlassTing(sizeNorm, 0.55, (f.x - 0.5) * 1.4);
         state.dirty = true;
-        break;
       }
     }
   });
   c2d.addEventListener('pointermove', (e) => {
-    const g = state.grab;
-    if (!g || g.mode !== '2d' || g.pointerId !== e.pointerId || myGen !== state.renderGen) return;
+    if (myGen !== state.renderGen || !ptrs2D.has(e.pointerId)) return;
     const p = to2D(e);
+    ptrs2D.set(e.pointerId, p);
+    if (ptrs2D.size >= 2 && pinch2D) {
+      const pts = [...ptrs2D.values()];
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      const curDist = Math.max(0.02, Math.hypot(dx * p.w, dy * p.h));
+      const curAngle = Math.atan2(dy * p.h, dx * p.w);
+      const midX = (pts[0].x + pts[1].x) * 0.5;
+      const midY = (pts[0].y + pts[1].y) * 0.5;
+      pinch2D.item.size = Math.max(24, Math.min(720, pinch2D.size * (curDist / pinch2D.dist)));
+      pinch2D.item.angle = pinch2D.flakeAngle + (curAngle - pinch2D.angle);
+      pinch2D.item.x = midX + pinch2D.offX;
+      pinch2D.item.y = midY + pinch2D.offY;
+      state.dirty = true;
+      return;
+    }
+    const g = state.grab;
+    if (!g || g.mode !== '2d' || g.pointerId !== e.pointerId) return;
     const now = performance.now();
     const dt = Math.max(0.008, (now - g.lt) * 0.001);
     const ivx = Math.max(-2.6, Math.min(2.6, (p.x - g.lx) / dt));
@@ -786,6 +936,8 @@ function startFallback2D(canvas, reason, myGen) {
     state.dirty = true;
   });
   const endGrab2D = (e) => {
+    ptrs2D.delete(e.pointerId);
+    if (ptrs2D.size < 2) pinch2D = null;
     const g = state.grab;
     if (!g || g.mode !== '2d' || g.pointerId !== e.pointerId) return;
     g.item.flingVx = g.vx;
@@ -1079,18 +1231,47 @@ async function startWebGPU3D(canvas, myGen) {
     const ny = 1 - (e.clientY - r.top) / Math.max(1, r.height) * 2;
     return { x: nx, y: ny };
   };
+  // Shape-accurate grab, fling, and two-finger rotate/pinch-zoom for 3D snowflakes.
+  const ptrs3D = new Map();
+  let pinch3D = null;
+  const pick3D = (p) => {
+    for (let i = state.slots.length - 1; i >= 0; i--) {
+      if (hitTest3DFlake(state.slots[i], p.x, p.y)) return state.slots[i];
+    }
+    return null;
+  };
   canvas.addEventListener('pointerdown', (e) => {
     if (myGen !== state.renderGen) return;
     const p = toNdc(e);
-    // Test front-to-back so clicking the giant hero grabs it first
-    for (let i = state.slots.length - 1; i >= 0; i--) {
-      const slot = state.slots[i];
-      if (!slot.meta) continue;
-      const cx = slot.x + Math.sin(state.elapsed * slot.swayFreq + slot.phase) * slot.swayAmp;
-      const cy = slot.y + Math.cos(state.elapsed * slot.swayFreq * 0.63 + slot.phase * 1.7) * (slot.swayAmp * 0.22);
-      const rad = projectedRadius(slot.scale) * 0.88;
-      if (Math.hypot(p.x - cx, p.y - cy) <= rad) {
-        canvas.setPointerCapture?.(e.pointerId);
+    ptrs3D.set(e.pointerId, p);
+    canvas.setPointerCapture?.(e.pointerId);
+    if (ptrs3D.size === 2) {
+      const pts = [...ptrs3D.values()];
+      const mid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+      const target = (state.grab?.mode === '3d' ? state.grab.item : null)
+        || pick3D(mid)
+        || state.slots.find((s) => s.isHero && s.meta);
+      if (target) {
+        pinch3D = {
+          item: target,
+          dist: Math.max(0.05, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)),
+          angle: Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x),
+          scale: target.scale,
+          quat: target.quat.slice(),
+          offX: target.x - mid.x,
+          offY: target.y - mid.y,
+        };
+        target.flingVx = 0;
+        target.flingVy = 0;
+        target.flingSpin = 0;
+        state.grab = null;
+        state.dirty = true;
+      }
+      return;
+    }
+    if (ptrs3D.size === 1) {
+      const slot = pick3D(p);
+      if (slot) {
         canvas.style.cursor = 'grabbing';
         state.grab = {
           mode: '3d',
@@ -1110,14 +1291,30 @@ async function startWebGPU3D(canvas, myGen) {
         const sizeNorm = slot.isHero ? 1.0 : Math.min(0.8, Math.max(0.15, (slot.scale - 0.45) / 0.5));
         state.bells?.playGlassTing(sizeNorm, 0.62, Math.max(-0.75, Math.min(0.75, slot.x * 0.55)));
         state.dirty = true;
-        break;
       }
     }
   });
   canvas.addEventListener('pointermove', (e) => {
-    const g = state.grab;
-    if (!g || g.mode !== '3d' || g.pointerId !== e.pointerId || myGen !== state.renderGen) return;
+    if (myGen !== state.renderGen || !ptrs3D.has(e.pointerId)) return;
     const p = toNdc(e);
+    ptrs3D.set(e.pointerId, p);
+    if (ptrs3D.size >= 2 && pinch3D) {
+      const pts = [...ptrs3D.values()];
+      const curDist = Math.max(0.05, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const curAngle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+      const midX = (pts[0].x + pts[1].x) * 0.5;
+      const midY = (pts[0].y + pts[1].y) * 0.5;
+      pinch3D.item.scale = Math.max(0.28, Math.min(2.6, pinch3D.scale * (curDist / pinch3D.dist)));
+      const dAngle = curAngle - pinch3D.angle;
+      const dqTwist = quatFromAxisAngle([0, 0, 1], dAngle);
+      pinch3D.item.quat = quatNormalize(quatMul(dqTwist, pinch3D.quat));
+      pinch3D.item.x = midX + pinch3D.offX;
+      pinch3D.item.y = midY + pinch3D.offY;
+      state.dirty = true;
+      return;
+    }
+    const g = state.grab;
+    if (!g || g.mode !== '3d' || g.pointerId !== e.pointerId) return;
     const now = performance.now();
     const dt = Math.max(0.008, (now - g.lt) * 0.001);
     const ivx = Math.max(-4.5, Math.min(4.5, (p.x - g.lx) / dt));
@@ -1127,12 +1324,13 @@ async function startWebGPU3D(canvas, myGen) {
     g.lx = p.x; g.ly = p.y; g.lt = now;
     g.item.x = p.x + g.offX;
     g.item.y = p.y + g.offY;
-    // Slight interactive tilt spin as you drag the crystal through air
     const dqDrag = quatFromAxisAngle([0, 0, 1], ivx * 0.015);
     g.item.quat = quatNormalize(quatMul(dqDrag, g.item.quat));
     state.dirty = true;
   });
   const endGrab3D = (e) => {
+    ptrs3D.delete(e.pointerId);
+    if (ptrs3D.size < 2) pinch3D = null;
     const g = state.grab;
     if (!g || g.mode !== '3d' || g.pointerId !== e.pointerId) return;
     g.item.flingVx = g.vx;
