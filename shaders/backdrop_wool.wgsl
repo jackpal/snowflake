@@ -132,16 +132,17 @@ fn christmas_tree_bokeh(uv: vec2<f32>, aspect: f32, time: f32) -> vec3<f32> {
       let curve_y = bottom_y + arch * (gu * gu);
       let py = curve_y + (h2 * 2.0 - 1.0) * 0.016;
 
-      // Uniform bokeh size (same focal plane along the garlands)
-      let rad = 0.062 + (h3 - 0.5) * 0.012;
-      let d = length(p - vec2<f32>(px, py)) / rad;
-      let disc = smoothstep(1.0, 0.66, d) * (0.42 + 0.58 * smoothstep(0.0, 0.88, d));
-      let halo = exp(-d * 1.75) * 0.20;
-
-      // Vintage incandescent blink: bulbs fade cleanly all the way to OFF (0.0), hold warm glow, and repeat
       let rate = 0.48 + h4 * 1.10;
       let wave = 0.5 + 0.5 * sin(time * rate + seed * 2.39996);
       let blink = smoothstep(0.28, 0.54, wave);
+      if (blink < 0.002) { continue; }
+      let rad = 0.062 + (h3 - 0.5) * 0.012;
+      let diff = p - vec2<f32>(px, py);
+      let d2 = dot(diff, diff) / (rad * rad);
+      if (d2 > 14.0) { continue; }
+      let d = sqrt(d2);
+      let disc = smoothstep(1.0, 0.66, d) * (0.42 + 0.58 * smoothstep(0.0, 0.88, d));
+      let halo = exp(-d * 1.75) * 0.20;
 
       let c_idx = (s * 2 + i) % 5;
       let bulb_col = palette[c_idx];

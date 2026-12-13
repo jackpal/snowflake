@@ -150,14 +150,14 @@ fn sample_garland_bg(d: vec3<f32>) -> vec3<f32> {
 
 fn eval_environment(dir: vec3<f32>, studio: u32, edge_var: f32) -> vec3<f32> {
   let d = normalize(dir);
-  let l_key = normalize(u.light_dir);
-  let l_rim = normalize(vec3<f32>(-0.75, 0.52, -0.4));
-  let l_back = normalize(vec3<f32>(0.25, -0.45, -0.85));
+  let l_key = u.light_dir; // pre-normalized on CPU
+  let l_rim = vec3<f32>(-0.75188, 0.52130, -0.40100);
+  let l_back = vec3<f32>(0.25126, -0.45227, -0.85428);
 
   if (studio == 1u) {
     let sapphire = vec3<f32>(0.55, 1.95, 5.80) * spec_lobe_aa(d, l_rim, 4.5, edge_var);
     let rose_gold = vec3<f32>(6.20, 2.25, 1.15) * spec_lobe_aa(d, l_key, 4.5, edge_var);
-    let crisp_edge = vec3<f32>(7.50, 7.90, 8.60) * spec_lobe_aa(d, normalize(vec3<f32>(0.0, 1.0, -0.35)), 20.0, edge_var) * 1.45;
+    let crisp_edge = vec3<f32>(7.50, 7.90, 8.60) * spec_lobe_aa(d, vec3<f32>(0.0, 0.94386, -0.33035), 20.0, edge_var) * 1.45;
     let ring = smoothstep(0.15, 0.55, abs(d.z)) * smoothstep(0.95, 0.4, abs(d.z)) * vec3<f32>(0.28, 0.52, 0.95);
     return sapphire + rose_gold + crisp_edge + ring;
   }
@@ -178,7 +178,7 @@ fn eval_environment(dir: vec3<f32>, studio: u32, edge_var: f32) -> vec3<f32> {
     let cool_rim = vec3<f32>(2.4, 4.4, 7.6) * spec_lobe_aa(d, l_rim, 16.0, edge_var) * 1.10;
     let back_glint = vec3<f32>(1.6, 2.2, 3.4) * spec_lobe_aa(d, l_back, 8.0, edge_var) * 0.50;
     let colored_glint = garland_col * (0.42 + 1.05 * spec_lobe_aa(d, normalize(vec3<f32>(d.x, d.y, -0.5)), 4.5, edge_var));
-    let ruby_rim = vec3<f32>(2.6, 0.38, 0.30) * spec_lobe_aa(d, normalize(vec3<f32>(0.72, -0.38, -0.55)), 12.0, edge_var) * 0.55;
+    let ruby_rim = vec3<f32>(2.6, 0.38, 0.30) * spec_lobe_aa(d, vec3<f32>(0.73276, -0.38673, -0.55975), 12.0, edge_var) * 0.55;
     let pine_amb = vec3<f32>(0.015, 0.028, 0.022);
     return pine_amb + crisp_key + key_halo + cool_rim + back_glint + colored_glint + ruby_rim;
   }
@@ -187,8 +187,8 @@ fn eval_environment(dir: vec3<f32>, studio: u32, edge_var: f32) -> vec3<f32> {
     // Gemini Neon: crisp white key + glowing red ("Merry") top rim & emerald green ("Christmas") lower rim.
     let pulse = 1.0 + u.bell_pulse * 0.45;
     let crisp_key = vec3<f32>(12.0, 11.6, 11.2) * spec_lobe_aa(d, l_key, 32.0, edge_var) * pulse;
-    let neon_red = vec3<f32>(6.5, 0.45, 0.55) * spec_lobe_aa(d, normalize(vec3<f32>(-0.35, 0.80, -0.35)), 6.5, edge_var) * pulse;
-    let neon_green = vec3<f32>(0.42, 6.2, 1.85) * spec_lobe_aa(d, normalize(vec3<f32>(0.35, -0.78, -0.35)), 6.5, edge_var) * pulse;
+    let neon_red = vec3<f32>(6.5, 0.45, 0.55) * spec_lobe_aa(d, vec3<f32>(-0.37198, 0.85024, -0.37198), 6.5, edge_var) * pulse;
+    let neon_green = vec3<f32>(0.42, 6.2, 1.85) * spec_lobe_aa(d, vec3<f32>(0.37878, -0.84414, -0.37878), 6.5, edge_var) * pulse;
     let cool_edge = vec3<f32>(1.8, 2.8, 4.8) * spec_lobe_aa(d, l_rim, 16.0, edge_var) * 0.70;
     let amb = vec3<f32>(0.014, 0.018, 0.024);
     return amb + crisp_key + neon_red + neon_green + cool_edge;
@@ -239,16 +239,16 @@ fn trace_hd_ray(
   aspect: f32,
   q_inv: vec4<f32>,
 ) -> vec4<f32> {
-  // Exact thin-slab clip (|z| <= max_half_z + 0.015) + unit sphere clip
+  let hz = max(u.max_half_z, 0.04) + 0.015;
+  let r_bound_sq = 1.04 + hz * hz;
   let b_sph = dot(ro, rd);
-  let c_sph = dot(ro, ro) - 1.32 * 1.32;
+  let c_sph = dot(ro, ro) - r_bound_sq;
   let disc = b_sph * b_sph - c_sph;
   if (disc < 0.0) { return vec4<f32>(0.0); }
   let sq = sqrt(disc);
   var t_enter = max(0.0, -b_sph - sq - 0.01);
   var t_exit = -b_sph + sq + 0.02;
 
-  let hz = max(u.max_half_z, 0.04) + 0.015;
   if (abs(rd.z) > 1e-4) {
     let inv_z = 1.0 / rd.z;
     let tz0 = (-hz - ro.z) * inv_z;
@@ -259,6 +259,15 @@ fn trace_hd_ray(
     return vec4<f32>(0.0);
   }
   if (t_enter > t_exit) { return vec4<f32>(0.0); }
+
+  // 1-tap midplane SDF empty-space rejection: skips gaps between dendritic arms in 1 fetch instead of 48.
+  let slab_span = t_exit - t_enter;
+  let p_mid = ro + rd * (0.5 * (t_enter + t_exit));
+  let uv_mid = clamp(p_mid.xy * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+  let d_mid_xy = (0.5 - textureSampleLevel(hd_tex, hd_samp, uv_mid, 0.0).r) * SDF_SCALE_WORLD;
+  if (d_mid_xy > 0.5 * length(rd.xy) * slab_span + 0.008) {
+    return vec4<f32>(0.0);
+  }
 
   var p = ro + rd * t_enter;
   var dir = rd;
@@ -292,7 +301,13 @@ fn trace_hd_ray(
         break;
       }
       t = t + max(sdist * 0.65, 0.0028);
-      if (t > 2.6 || (i > 4 && length(cur.xy) > 1.08)) {
+      if (bounce == 0 && t > slab_span) {
+        break;
+      }
+      if (bounce > 0 && abs(cur.z) > hz + 0.01 && cur.z * dir.z > 0.0) {
+        break;
+      }
+      if (t > 2.6 || (i > 4 && dot(cur.xy, cur.xy) > 1.1664)) {
         break;
       }
     }
@@ -338,7 +353,7 @@ fn trace_hd_ray(
     var shade_mul = vec3<f32>(1.0);
     if (bounce == 0 && !inside && is_hero) {
       let ao = calc_ao(p, n);
-      let sh = calc_soft_shadow(p + n * 0.006, normalize(u.light_dir));
+      let sh = calc_soft_shadow(p + n * 0.006, u.light_dir);
       // Cool sapphire shading in deep crevices, full warm-white contrast on sunlit outer ridges
       let crevice_tint = mix(vec3<f32>(0.44, 0.56, 0.80), vec3<f32>(1.0), ao);
       let shadow_tint = mix(0.50, 1.0, sh);

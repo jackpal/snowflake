@@ -17,7 +17,7 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=19';
+} from './gpu.js?v=20';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { BellsPlayer } from './core/bells_synth.js?v=34';
 
@@ -997,7 +997,16 @@ async function startWebGPU3D(canvas, myGen) {
   let fpsFrames = 0;
   let teleAcc = 0;
 
+  let needsResize = true;
+  let renderedBgKey = '';
+  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => { needsResize = true; state.dirty = true; }) : null;
+  ro?.observe(canvas);
+  const onWinResize = () => { needsResize = true; state.dirty = true; };
+  window.addEventListener('resize', onWinResize);
+
   function resize() {
+    if (!needsResize && hdrTarget) return;
+    needsResize = false;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
     const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
@@ -1022,8 +1031,19 @@ async function startWebGPU3D(canvas, myGen) {
       // Quarter-res bloom buffers cut post-process bandwidth by ~85%.
       bloomH = createHdrTarget(device, bloomW, bloomH_);
       bloomV = createHdrTarget(device, bloomW, bloomH_);
-      state.dirty = true;
       postBindGroups = post.makeBindGroups(hdrTarget.view, bloomH.view, bloomV.view);
+      // Upload static post uniforms only on resize (not every frame).
+      postF32[0] = w;
+      postF32[1] = h;
+      postF32[2] = hdrMode === 1 ? 1.15 : 0.65;
+      postU32[3] = hdrMode;
+      postF32[4] = 0.42;
+      postF32[5] = 0.95;
+      postF32[6] = 2.0;
+      postF32[7] = 0;
+      device.queue.writeBuffer(post.uniformBuffer, 0, postData);
+      renderedBgKey = '';
+      state.dirty = true;
       for (const slot of state.slots) {
         if (slot.texView && slot.meta) {
           slot.bindGroup = hires.makeBindGroupWithBuffer(slot.uniformBuffer, slot.texView, backdropTarget.view);
@@ -1031,6 +1051,22 @@ async function startWebGPU3D(canvas, myGen) {
         }
       }
     }
+  }
+
+  // Oriented projected half-extents of a rotated crystal disc for tight scissor rects.
+  function projectedHalfExtents(q, scale, maxHalfZ) {
+    const qx = -q[0], qy = -q[1], qz = -q[2], qw = q[3];
+    const xx = 1 - 2 * (qy * qy + qz * qz);
+    const xy = 2 * (qx * qy + qz * qw);
+    const yx = 2 * (qx * qy - qz * qw);
+    const yy = 1 - 2 * (qx * qx + qz * qz);
+    const zx = 2 * (qx * qz + qy * qw);
+    const zy = 2 * (qy * qz - qx * qw);
+    const hz = Math.max(maxHalfZ || 0.08, 0.04) + 0.03;
+    const proj = scale / (2.35 * 0.62);
+    const hx = (Math.abs(xx) + Math.abs(yx) + Math.abs(zx) * hz) * proj * 1.10;
+    const hy = (Math.abs(xy) + Math.abs(yy) + Math.abs(zy) * hz) * proj * 1.10;
+    return [hx, hy];
   }
 
   // Grab & fling interaction for 3D snowflakes (mouse and touch)
@@ -1114,22 +1150,30 @@ async function startWebGPU3D(canvas, myGen) {
   canvas.addEventListener('pointerup', endGrab3D);
   canvas.addEventListener('pointercancel', endGrab3D);
 
-  let lastDraw = 0;
-  function frame(now) {
+  let frameTimer = 0;
+  const scheduleNext = (delayMs = 0) => {
     if (myGen !== state.renderGen) return;
-    resize();
-    // Respect user-selected 30/60 Hz cap and skip GPU submissions while paused (0% idle GPU).
-    const minIntervalMs = 1000 / TARGET_FPS - 1.5;
-    if (now - lastDraw < minIntervalMs && !state.dirty) {
+    if (delayMs > 4) {
+      frameTimer = setTimeout(() => {
+        if (myGen === state.renderGen) state.rafId = requestAnimationFrame(frame);
+      }, delayMs);
+    } else {
       state.rafId = requestAnimationFrame(frame);
+    }
+  };
+  function frame(now) {
+    if (myGen !== state.renderGen) {
+      ro?.disconnect();
+      window.removeEventListener('resize', onWinResize);
+      clearTimeout(frameTimer);
       return;
     }
-    if (state.paused && !state.dirty) {
+    if (state.paused && !state.dirty && !needsResize) {
       state.lastTime = now;
-      state.rafId = requestAnimationFrame(frame);
+      scheduleNext(120);
       return;
     }
-    lastDraw = now;
+    resize();
     state.dirty = false;
     const rawDt = (now - state.lastTime) * 0.001;
     state.lastTime = now;
@@ -1194,9 +1238,13 @@ async function startWebGPU3D(canvas, myGen) {
 
     const t = state.elapsed;
     const phase = t % 628.3185;
-    const lx = Math.cos(t * 0.05 + 0.6) * 0.82;
-    const ly = 0.56;
-    const lz = 0.45 + Math.sin(t * 0.05 + 0.6) * 0.25;
+    const lxRaw = Math.cos(t * 0.05 + 0.6) * 0.82;
+    const lyRaw = 0.56;
+    const lzRaw = 0.45 + Math.sin(t * 0.05 + 0.6) * 0.25;
+    const lLen = Math.hypot(lxRaw, lyRaw, lzRaw) || 1;
+    const lx = lxRaw / lLen;
+    const ly = lyRaw / lLen;
+    const lz = lzRaw / lLen;
 
     backdropF32[0] = backdropTarget.width;
     backdropF32[1] = backdropTarget.height;
@@ -1230,11 +1278,12 @@ async function startWebGPU3D(canvas, myGen) {
       const cy = slot.y + Math.cos(t * slot.swayFreq * 0.63 + slot.phase * 1.7) * (slot.swayAmp * 0.22);
       const radNdc = projectedRadius(slot.scale) * 1.12;
 
-      // Compute tight pixel scissor rect (WebGPU render-target y=0 is top, clip y=+1 is top)
+      // Compute tight oriented pixel scissor rect (saves 4x-8x overdraw on edge-on crystals).
+      const [hxNdc, hyNdc] = projectedHalfExtents(slot.quat, slot.scale, slot.meta.max_half_z);
       const uCenter = (cx / aspect) * 0.5 + 0.5;
       const vCenter = 0.5 - cy * 0.5;
-      const halfW = (radNdc / aspect) * 0.5;
-      const halfH = radNdc * 0.5;
+      const halfW = (hxNdc / aspect) * 0.5;
+      const halfH = hyNdc * 0.5;
       const sx0 = Math.max(0, Math.floor((uCenter - halfW) * w));
       const sy0 = Math.max(0, Math.floor((vCenter - halfH) * h));
       const sx1 = Math.min(w, Math.ceil((uCenter + halfW) * w));
@@ -1267,29 +1316,24 @@ async function startWebGPU3D(canvas, myGen) {
       drawList.push({ slot, sx: sx0, sy: sy0, sw: sx1 - sx0, sh: sy1 - sy0 });
     }
 
-    postF32[0] = w;
-    postF32[1] = h;
-    postF32[2] = hdrMode === 1 ? 1.15 : 0.65;
-    postU32[3] = hdrMode;
-    postF32[4] = 0.42;
-    postF32[5] = 0.95;
-    postF32[6] = 2.0;
-    postF32[7] = 0;
-    device.queue.writeBuffer(post.uniformBuffer, 0, postData);
-
     const encoder = device.createCommandEncoder();
-    const bgPass = encoder.beginRenderPass({
-      colorAttachments: [{
-        view: backdropTarget.view,
-        clearValue: { r: 0.002, g: 0.003, b: 0.008, a: 1 },
-        loadOp: 'clear',
-        storeOp: 'store',
-      }],
-    });
-    bgPass.setPipeline(activeBg.pipeline);
-    bgPass.setBindGroup(0, activeBg.bindGroup);
-    bgPass.draw(3);
-    bgPass.end();
+    const isStaticStudio = state.studioMode === 1 || state.studioMode === 2;
+    const bgKey = `${state.studioMode}:${backdropTarget.width}x${backdropTarget.height}`;
+    if (!isStaticStudio || renderedBgKey !== bgKey) {
+      const bgPass = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: backdropTarget.view,
+          clearValue: { r: 0.002, g: 0.003, b: 0.008, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        }],
+      });
+      bgPass.setPipeline(activeBg.pipeline);
+      bgPass.setBindGroup(0, activeBg.bindGroup);
+      bgPass.draw(3);
+      bgPass.end();
+      renderedBgKey = bgKey;
+    }
 
     // Bilinear-upsample half-res bokeh into hdrTarget, then draw crystals refracting the clean half-res target.
     const scenePass = encoder.beginRenderPass({
@@ -1374,7 +1418,8 @@ async function startWebGPU3D(canvas, myGen) {
       fpsFrames = 0;
     }
 
-    state.rafId = requestAnimationFrame(frame);
+    const elapsedMs = performance.now() - now;
+    scheduleNext(Math.max(0, 1000 / TARGET_FPS - elapsedMs - 2));
   }
 
   state.rafId = requestAnimationFrame(frame);

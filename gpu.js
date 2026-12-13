@@ -40,7 +40,7 @@ export async function initWebGPU(canvas) {
   return { adapter, device, context, format, hdrMode };
 }
 
-export const SHADER_VERSION = '19';
+export const SHADER_VERSION = '20';
 
 export async function loadShaderModule(device, url) {
   const sep = url.includes('?') ? '&' : '?';
@@ -57,11 +57,7 @@ export function createHdrTarget(device, width, height) {
     label: 'scene_hdr_rgba16f',
     size: [width, height, 1],
     format: 'rgba16float',
-    usage:
-      GPUTextureUsage.RENDER_ATTACHMENT |
-      GPUTextureUsage.TEXTURE_BINDING |
-      GPUTextureUsage.COPY_SRC |
-      GPUTextureUsage.COPY_DST,
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
   });
   return { texture, view: texture.createView(), width, height };
 }
@@ -257,10 +253,10 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
     strokeAll(tubeW * 1.9, midColor, 0.30, 0, 74, glowColor);
     strokeAll(tubeW * 1.35, midColor, 0.44, 0, 40, glowColor);
     strokeAll(tubeW * 1.05, midColor, 0.55, 0, 20, glowColor);
-    // Out-of-focus neon glass tube body
-    strokeAll(tubeW * 0.98, midColor, 0.92, 6.5);
+    // Out-of-focus neon glass tube body (baked stronger so runtime shader needs only 1 tap)
+    strokeAll(tubeW * 1.02, midColor, 0.90, 9.5);
     // Soft hot inner core inside the glass tube
-    strokeAll(tubeW * 0.44, coreColor, 0.90, 4.0);
+    strokeAll(tubeW * 0.46, coreColor, 0.88, 6.0);
   }
 
   // Cheat artistically: red neon tubing for "MERRY" (larger), emerald green for "CHRISTMAS", separated vertically.
@@ -384,18 +380,8 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
         }
         uv = uv + vec2<f32>(0.5);
 
-        // Soft 9-tap defocus kernel amplifies the dreamy out-of-focus bokeh feel
-        let px = vec2<f32>(0.0045, 0.009);
-        let s0 = textureSampleLevel(neon_tex, neon_samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.24;
-        let s1 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>( px.x,  0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.12;
-        let s2 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>(-px.x,  0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.12;
-        let s3 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>( 0.0,  px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.12;
-        let s4 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>( 0.0, -px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.12;
-        let s5 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>( px.x,  px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.07;
-        let s6 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>(-px.x,  px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.07;
-        let s7 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>( px.x, -px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.07;
-        let s8 = textureSampleLevel(neon_tex, neon_samp, clamp(uv + vec2<f32>(-px.x, -px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.07;
-        var sign_rgb = s0 + s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8;
+        // Single bilinear tap (defocus blur baked into neon_tex at init — 9x fewer texture reads).
+        var sign_rgb = textureSampleLevel(neon_tex, neon_samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
 
         // Apply per-letter flicker-on startup sequence when entering Gemini Neon.
         let warmup = sign_warmup_mask(uv, u.neon_age);
