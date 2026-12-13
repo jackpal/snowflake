@@ -21,6 +21,7 @@ import {
 } from './gpu.js?v=22';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
+import { ReiterGrower } from './reiter_grower.js?v=1';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 
@@ -59,6 +60,11 @@ const state = {
   wakeLock: null,
   backdropTarget: null,
   neonEnterTime: 0,
+  reiterGrower: null,
+  reiterHistory: [],
+  reiterIdx: -1,
+  reiterWantNew: false,
+  reiterGrowingLabel: '',
 };
 
 function effectiveEngine() {
@@ -70,16 +76,18 @@ function updateUI() {
   const isDna = state.mode === 'dna';
   const isVol = state.mode === 'vol';
   const isHiRes = state.mode === 'hires';
+  const isReiter = state.mode === 'reiter';
   const eng = effectiveEngine();
   document.getElementById('btn-mode-showcase')?.classList.toggle('active', isShow);
   document.getElementById('btn-mode-hires')?.classList.toggle('active', isHiRes);
   document.getElementById('btn-mode-dna')?.classList.toggle('active', isDna);
   document.getElementById('btn-mode-vol')?.classList.toggle('active', isVol);
+  document.getElementById('btn-mode-reiter')?.classList.toggle('active', isReiter);
   document.getElementById('btn-auto')?.classList.toggle('active', state.autoAdvance);
   const autoBtn = document.getElementById('btn-auto');
   if (autoBtn) autoBtn.style.display = isShow ? '' : 'none';
   const seedBtn = document.getElementById('btn-seed');
-  if (seedBtn) seedBtn.style.display = eng === 'dna' ? '' : 'none';
+  if (seedBtn) seedBtn.style.display = (eng === 'dna' || eng === 'reiter') ? '' : 'none';
 
   const prefix = isShow ? `SHOWCASE #${state.showcaseCount} · ` : '';
   if (eng === 'hires') {
@@ -93,6 +101,26 @@ function updateUI() {
       document.getElementById('cap-code').textContent = `${prefix}HI-RES 2.5D · Loading…`;
       document.getElementById('cap-name').textContent = 'Physics-Grown HD Crystal';
       document.getElementById('cap-story').textContent = 'Fetching 512×512 multi-stage Gravner–Griffeath RGBA8 crystal…';
+    }
+  } else if (eng === 'reiter') {
+    if (state.reiterWantNew) {
+      document.getElementById('cap-code').textContent =
+        `LIVE REITER (2005) · GPU CA · ${state.reiterGrowingLabel || 'Growing…'} · ${STUDIOS[state.studioMode]}`;
+      document.getElementById('cap-name').textContent =
+        state.reiterIdx >= 0 ? state.reiterHistory[state.reiterIdx].name : 'Growing Crystal on GPU…';
+      document.getElementById('cap-story').textContent =
+        'Simulating 3-stage hexagonal vapor diffusion and growth directly in WebGPU compute shaders with zero CPU readback.';
+    } else if (state.reiterIdx >= 0) {
+      const r = state.reiterHistory[state.reiterIdx];
+      document.getElementById('cap-code').textContent =
+        `LIVE REITER (2005) · ${state.reiterIdx + 1}/${state.reiterHistory.length} · ${r.code} · 256×256 GPU CA · ${STUDIOS[state.studioMode]}`;
+      document.getElementById('cap-name').textContent = r.name;
+      document.getElementById('cap-story').textContent =
+        'Freshly grown on your GPU via the Reiter (2005) hexagonal cellular automaton with 3-stage cloud-flight recipes and chamfer SDF baking.';
+    } else {
+      document.getElementById('cap-code').textContent = `LIVE REITER (2005) · Initializing GPU CA…`;
+      document.getElementById('cap-name').textContent = 'Live GPU Crystal';
+      document.getElementById('cap-story').textContent = 'Starting Reiter (2005) hexagonal cellular automaton compute pipeline…';
     }
   } else if (eng === 'dna') {
     const h = HABITS[state.habitIdx];
@@ -151,6 +179,14 @@ function cycleShape(delta) {
   } else if (state.mode === 'dna') {
     state.habitIdx = (state.habitIdx + delta + HABITS.length) % HABITS.length;
     state.dna = generateCrystalDna(randomCrystalSeed(), HABITS[state.habitIdx].kind);
+  } else if (state.mode === 'reiter') {
+    if (delta > 0 && state.reiterIdx >= state.reiterHistory.length - 1) {
+      growNewReiter();
+      return;
+    }
+    if (state.reiterHistory.length > 0) {
+      state.reiterIdx = (state.reiterIdx + delta + state.reiterHistory.length) % state.reiterHistory.length;
+    }
   } else if (state.mode === 'vol' && state.volumes.length > 0) {
     state.volIdx = (state.volIdx + delta + state.volumes.length) % state.volumes.length;
     ensureVolumeLoaded(state.volumes[state.volIdx]);
@@ -158,7 +194,20 @@ function cycleShape(delta) {
   updateUI();
 }
 
+function growNewReiter() {
+  state.reiterWantNew = true;
+  state.reiterGrowingLabel = 'Growing 0/220 steps…';
+  if (state.reiterGrower && !state.reiterGrower.active) {
+    state.reiterGrower.beginJob(220);
+  }
+  updateUI();
+}
+
 function rerollSeed() {
+  if (effectiveEngine() === 'reiter') {
+    growNewReiter();
+    return;
+  }
   if (effectiveEngine() !== 'dna') {
     state.activeEngine = 'dna';
     if (state.mode === 'showcase') advanceShowcase(1);
@@ -178,6 +227,9 @@ function setMode(nextMode) {
     ensureVolumeLoaded(state.volumes[state.volIdx]);
   } else if (nextMode === 'hires' && state.hiresList.length > 0) {
     ensureHiResLoaded(state.hiresList[state.hiresIdx]);
+  } else if (nextMode === 'reiter' && state.reiterHistory.length === 0) {
+    growNewReiter();
+    return;
   }
   updateUI();
 }
@@ -275,6 +327,7 @@ function bindControls(canvas, signal = null, isEmbedded = false) {
   document.getElementById('btn-mode-hires')?.addEventListener('click', () => setMode('hires'), opts);
   document.getElementById('btn-mode-dna')?.addEventListener('click', () => setMode('dna'), opts);
   document.getElementById('btn-mode-vol')?.addEventListener('click', () => setMode('vol'), opts);
+  document.getElementById('btn-mode-reiter')?.addEventListener('click', () => setMode('reiter'), opts);
   document.getElementById('btn-auto')?.addEventListener('click', () => {
     state.autoAdvance = !state.autoAdvance;
     state.showcaseTimer = 0;
@@ -328,6 +381,7 @@ function bindControls(canvas, signal = null, isEmbedded = false) {
     else if (e.key === 'x' || e.key === 'X') setMode('hires');
     else if (e.key === 'd' || e.key === 'D') setMode('dna');
     else if (e.key === 'g' || e.key === 'G') setMode('vol');
+    else if (e.key === 'e' || e.key === 'E') setMode('reiter');
     else if (e.key === 'a' || e.key === 'A') {
       state.ssaaSamples = state.ssaaSamples === 4 ? 1 : 4;
       updateUI();
@@ -485,6 +539,16 @@ export async function mountLab(canvas, host = null) {
       cancelAnimationFrame(rafId);
       rafId = 0;
     }
+    if (state.reiterGrower) {
+      state.reiterGrower.destroy();
+      state.reiterGrower = null;
+    }
+    for (const r of state.reiterHistory) {
+      try { r.texture?.destroy?.(); } catch (_) {}
+    }
+    state.reiterHistory = [];
+    state.reiterIdx = -1;
+    state.reiterWantNew = false;
     state.hiresCache.clear();
     state.volCache.clear();
     state.lastHiResGpu = null;
@@ -519,11 +583,12 @@ export async function mountLab(canvas, host = null) {
   });
 
   const sceneFormat = 'rgba16float';
-  const [backdropMod, crystalMod, volumeMod, hiresMod, postMod] = await Promise.all([
+  const [backdropMod, crystalMod, volumeMod, hiresMod, reiterMod, postMod] = await Promise.all([
     loadShaderModule(device, './shaders/backdrop_wool.wgsl'),
     loadShaderModule(device, './shaders/crystal_raytrace.wgsl'),
     loadShaderModule(device, './shaders/crystal_volume_raytrace.wgsl'),
     loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl'),
+    loadShaderModule(device, './shaders/sim_reiter.wgsl'),
     loadShaderModule(device, './shaders/post_hdr.wgsl'),
   ]);
 
@@ -536,6 +601,7 @@ export async function mountLab(canvas, host = null) {
   const hires = createHiResPipeline(device, sceneFormat, hiresMod);
   hiresPipelineRef = hires;
   const post = createPostPipeline(device, sceneFormat, format, postMod);
+  state.reiterGrower = new ReiterGrower(device, reiterMod, 256);
 
   if (state.mode === 'vol' && state.volumes.length > 0) {
     ensureVolumeLoaded(state.volumes[state.volIdx]);
@@ -635,6 +701,11 @@ export async function mountLab(canvas, host = null) {
           entry.bindGroup = hires.makeBindGroup(entry.view, backdropTarget.view);
         }
       }
+      for (const entry of state.reiterHistory) {
+        if (entry?.view) {
+          entry.bindGroup = hires.makeBindGroup(entry.view, backdropTarget.view);
+        }
+      }
     }
   }
 
@@ -665,9 +736,37 @@ export async function mountLab(canvas, host = null) {
     const phase = t % 628.3185;
     const q = state.trackball.quat;
 
-    const lx = Math.cos(t * 0.06 + 0.6) * 0.82;
-    const ly = 0.56;
-    const lz = 0.45 + Math.sin(t * 0.06 + 0.6) * 0.25;
+    const lxRaw = Math.cos(t * 0.06 + 0.6) * 0.82;
+    const lyRaw = 0.56;
+    const lzRaw = 0.45 + Math.sin(t * 0.06 + 0.6) * 0.25;
+    const lLen = Math.hypot(lxRaw, lyRaw, lzRaw) || 1;
+    const lx = lxRaw / lLen;
+    const ly = lyRaw / lLen;
+    const lz = lzRaw / lLen;
+
+    // Grow a live Reiter (2005) crystal when requested in the Live Reiter tab.
+    if (state.mode === 'reiter' && state.reiterGrower && state.reiterWantNew && !state.paused) {
+      const prevStep = state.reiterGrower.active?.step || 0;
+      const grown = state.reiterGrower.tick(10);
+      if (grown) {
+        grown.bindGroup = hires.makeBindGroup(grown.view, backdropTarget.view);
+        state.reiterHistory.push(grown);
+        if (state.reiterHistory.length > 12) {
+          const old = state.reiterHistory.shift();
+          try { old?.texture?.destroy?.(); } catch (_) {}
+        }
+        state.reiterIdx = state.reiterHistory.length - 1;
+        state.reiterWantNew = false;
+        state.reiterGrowingLabel = '';
+        updateUI();
+      } else if (state.reiterGrower.active && (state.reiterGrower.active.step - prevStep > 0)) {
+        state.reiterGrowingLabel = `Growing ${state.reiterGrower.active.step}/${state.reiterGrower.active.totalSteps} steps…`;
+        const capCode = document.getElementById('cap-code');
+        if (capCode) {
+          capCode.textContent = `LIVE REITER (2005) · GPU CA · ${state.reiterGrowingLabel} · ${STUDIOS[state.studioMode]}`;
+        }
+      }
+    }
 
     backdropF32[0] = backdropTarget.width;
     backdropF32[1] = backdropTarget.height;
@@ -694,15 +793,24 @@ export async function mountLab(canvas, host = null) {
     }
 
     const eng = effectiveEngine();
-    const isHiResMode = eng === 'hires';
-    const wantedHiResMeta = isHiResMode ? state.hiresList[state.hiresIdx] : null;
-    const wantedHiResGpu = wantedHiResMeta ? state.hiresCache.get(wantedHiResMeta.id) : null;
-    if (wantedHiResGpu) {
+    const isReiterMode = eng === 'reiter';
+    const isHiResMode = eng === 'hires' || isReiterMode;
+    const wantedHiResMeta = isReiterMode
+      ? (state.reiterIdx >= 0 ? state.reiterHistory[state.reiterIdx] : null)
+      : (isHiResMode ? state.hiresList[state.hiresIdx] : null);
+    const wantedHiResGpu = isReiterMode
+      ? wantedHiResMeta
+      : (wantedHiResMeta ? state.hiresCache.get(wantedHiResMeta.id) : null);
+    if (!isReiterMode && wantedHiResGpu) {
       state.lastHiResMeta = wantedHiResMeta;
       state.lastHiResGpu = wantedHiResGpu;
     }
-    const activeHiResMeta = isHiResMode ? (wantedHiResMeta && wantedHiResGpu ? wantedHiResMeta : state.lastHiResMeta) : null;
-    const activeHiResGpu = isHiResMode ? (wantedHiResGpu || state.lastHiResGpu) : null;
+    const activeHiResMeta = isReiterMode
+      ? wantedHiResMeta
+      : (isHiResMode ? (wantedHiResMeta && wantedHiResGpu ? wantedHiResMeta : state.lastHiResMeta) : null);
+    const activeHiResGpu = isReiterMode
+      ? wantedHiResGpu
+      : (isHiResMode ? (wantedHiResGpu || state.lastHiResGpu) : null);
 
     const isVolMode = eng === 'vol';
     const wantedVolMeta = isVolMode ? state.volumes[state.volIdx] : null;
