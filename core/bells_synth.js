@@ -345,8 +345,12 @@ export class BellsPlayer {
       }
     }
 
-    if (this.melodyIdx >= carol.melody.length && now >= this.melodyNextTime - 0.1) {
-      this.intermissionUntil = this.melodyNextTime + 1.8;
+    const endTime = Array.isArray(carol.bass)
+      ? Math.max(this.melodyNextTime, this.bassNextTime)
+      : this.melodyNextTime;
+    const bassDone = !Array.isArray(carol.bass) || this.bassIdx >= carol.bass.length;
+    if (this.melodyIdx >= carol.melody.length && bassDone && now >= endTime - 0.1) {
+      this.intermissionUntil = endTime + 1.0;
     }
   }
 

@@ -17,7 +17,7 @@ import {
   createPostPipeline,
 } from './gpu.js?v=10';
 import { quatFromAxisAngle, quatMul, quatNormalize } from '../core/trackball.js?v=4';
-import { BellsPlayer } from '../core/bells_synth.js?v=29';
+import { BellsPlayer } from '../core/bells_synth.js?v=30';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree'];
 
