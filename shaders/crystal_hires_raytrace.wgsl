@@ -204,15 +204,18 @@ fn eval_environment(dir: vec3<f32>, studio: u32, edge_var: f32) -> vec3<f32> {
   }
 
   if (studio == 3u) {
-    // Balanced blinking garland reflections + subtle pulse synced to bell chimes
+    // Dramatic full-spectrum key light + cool icy rim over deep pine shadows and garland glints.
     let pulse = 1.0 + u.bell_pulse * 0.42;
     let sample_p = u.offset_ndc * 0.5 + d.xy * 0.35;
     let garland_col = eval_garland_ambient(sample_p, u.time_phase) * pulse;
-    let warm_key = vec3<f32>(4.8, 3.6, 2.1) * spec_lobe_aa(d, l_key, 26.0, edge_var) * pulse;
-    let colored_glint = garland_col * (0.45 + 0.95 * spec_lobe_aa(d, normalize(vec3<f32>(d.x, d.y, -0.5)), 4.0, edge_var));
-    let ruby_rim = vec3<f32>(2.1, 0.42, 0.32) * spec_lobe_aa(d, l_rim, 10.0, edge_var) * 0.55;
-    let pine_amb = vec3<f32>(0.03, 0.06, 0.04);
-    return pine_amb + warm_key + colored_glint + ruby_rim;
+    let crisp_key = vec3<f32>(12.5, 11.8, 10.8) * spec_lobe_aa(d, l_key, 32.0, edge_var) * pulse;
+    let key_halo = vec3<f32>(2.2, 2.0, 1.85) * spec_lobe_aa(d, l_key, 5.2, edge_var) * 0.42;
+    let cool_rim = vec3<f32>(2.4, 4.4, 7.6) * spec_lobe_aa(d, l_rim, 16.0, edge_var) * 1.10;
+    let back_glint = vec3<f32>(1.6, 2.2, 3.4) * spec_lobe_aa(d, l_back, 8.0, edge_var) * 0.50;
+    let colored_glint = garland_col * (0.42 + 1.05 * spec_lobe_aa(d, normalize(vec3<f32>(d.x, d.y, -0.5)), 4.5, edge_var));
+    let ruby_rim = vec3<f32>(2.6, 0.38, 0.30) * spec_lobe_aa(d, normalize(vec3<f32>(0.72, -0.38, -0.55)), 12.0, edge_var) * 0.55;
+    let pine_amb = vec3<f32>(0.015, 0.028, 0.022);
+    return pine_amb + crisp_key + key_halo + cool_rim + back_glint + colored_glint + ruby_rim;
   }
 
   let sky_t = smoothstep(-0.25, 0.85, d.y);
