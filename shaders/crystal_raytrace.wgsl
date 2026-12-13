@@ -649,13 +649,25 @@ fn eval_environment(dir: vec3<f32>, studio: u32, edge_var: f32) -> vec3<f32> {
   }
 
   if (studio == 3u) {
-    // Warm incandescent Christmas tree environment so ice facets catch subtle ruby/gold/emerald glints
-    let warm_key = vec3<f32>(11.5, 8.2, 4.2) * spec_lobe_aa(d, l_key, 24.0, edge_var);
-    let ruby_rim = vec3<f32>(5.6, 1.0, 0.9) * spec_lobe_aa(d, l_rim, 8.0, edge_var);
-    let emerald_fill = vec3<f32>(0.9, 3.8, 1.5) * spec_lobe_aa(d, l_back, 6.0, edge_var) * 0.85;
-    let blue_accent = vec3<f32>(1.1, 2.2, 5.2) * smoothstep(0.1, 0.9, d.y) * 0.45;
-    let pine_amb = vec3<f32>(0.08, 0.16, 0.10);
-    return pine_amb + warm_key + ruby_rim + emerald_fill + blue_accent;
+    // Dramatic full-spectrum key light + cool icy rim over deep pine shadows (matches crystal_hires_raytrace.wgsl).
+    let crisp_key = vec3<f32>(12.5, 11.8, 10.8) * spec_lobe_aa(d, l_key, 32.0, edge_var);
+    let key_halo = vec3<f32>(2.2, 2.0, 1.85) * spec_lobe_aa(d, l_key, 6.5, edge_var) * 0.28;
+    let cool_rim = vec3<f32>(2.4, 4.4, 7.6) * spec_lobe_aa(d, l_rim, 18.0, edge_var) * 0.95;
+    let back_glint = vec3<f32>(1.6, 2.2, 3.4) * spec_lobe_aa(d, l_back, 10.0, edge_var) * 0.42;
+    let ruby_rim = vec3<f32>(3.0, 0.42, 0.34) * spec_lobe_aa(d, vec3<f32>(0.73276, -0.38673, -0.55975), 14.0, edge_var) * 0.58;
+    let emerald_rim = vec3<f32>(0.45, 2.8, 1.05) * spec_lobe_aa(d, vec3<f32>(-0.52, -0.68, -0.517), 12.0, edge_var) * 0.42;
+    let pine_amb = vec3<f32>(0.012, 0.022, 0.018);
+    return pine_amb + crisp_key + key_halo + cool_rim + back_glint + ruby_rim + emerald_rim;
+  }
+
+  if (studio == 4u) {
+    // Gemini Neon: crisp white key + glowing red ("Merry") top rim & emerald green ("Christmas") lower rim.
+    let crisp_key = vec3<f32>(12.0, 11.6, 11.2) * spec_lobe_aa(d, l_key, 32.0, edge_var);
+    let neon_red = vec3<f32>(6.5, 0.45, 0.55) * spec_lobe_aa(d, vec3<f32>(-0.37198, 0.85024, -0.37198), 7.5, edge_var);
+    let neon_green = vec3<f32>(0.42, 6.2, 1.85) * spec_lobe_aa(d, vec3<f32>(0.37878, -0.84414, -0.37878), 7.5, edge_var);
+    let cool_edge = vec3<f32>(1.8, 2.8, 4.8) * spec_lobe_aa(d, l_rim, 16.0, edge_var) * 0.65;
+    let amb = vec3<f32>(0.012, 0.016, 0.022);
+    return amb + crisp_key + neon_red + neon_green + cool_edge;
   }
 
   // PBR Midnight Mitten (linear scene-referred HDR): bright >1.0 glints over cool twilight sky
@@ -775,10 +787,10 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
     var shade_mul = vec3<f32>(1.0);
     if (bounce == 0 && !inside && u.studio_mode != 2u) {
       let ao = calc_ao_3d(p, n);
-      shade_mul = mix(vec3<f32>(0.45, 0.56, 0.80), vec3<f32>(1.0), ao);
-      throughput = throughput * mix(vec3<f32>(0.66, 0.78, 0.94), vec3<f32>(1.0), ao);
+      shade_mul = mix(vec3<f32>(0.42, 0.55, 0.82), vec3<f32>(1.0), ao);
+      throughput = throughput * mix(vec3<f32>(0.64, 0.77, 0.95), vec3<f32>(1.0), ao);
     }
-    accum = accum + throughput * f_refl * refl_env * select(1.15, 0.85, inside) * shade_mul;
+    accum = accum + throughput * f_refl * refl_env * select(0.95, 0.72, inside) * shade_mul;
 
     // Smooth critical-angle TIR feathering (prevents single-pixel critical-angle popping)
     let sin2_t = eta * eta * max(0.0, 1.0 - cos_i * cos_i);
@@ -823,7 +835,7 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
 
   // Natural alpha: pure ice is crystal clear straight-on, luminous at edges/glints/TIR
   let lum = max(accum.r, max(accum.g, accum.b));
-  let alpha = clamp(0.14 + tir_hits * 0.34 + pow(max_slope, 1.9) * 0.55 + lum * 0.35, 0.0, 1.0);
+  let alpha = clamp(0.08 + tir_hits * 0.30 + pow(max_slope, 2.2) * 0.56 + lum * 0.24, 0.0, 1.0);
   return vec4<f32>(accum, alpha);
 }
 
