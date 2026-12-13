@@ -58,18 +58,21 @@
     .pills.hidden, .lab-only.hidden, .caption.hidden, .meta.hidden { display: none !important; }
     .pill {
       pointer-events: auto;
-      appearance: none; border: 1px solid var(--border); border-radius: 999px;
+      -webkit-appearance: none; appearance: none; border: 1px solid var(--border); border-radius: 999px;
       padding: 7px 14px; font-size: 12px; font-weight: 500; color: var(--text);
       text-decoration: none; cursor: pointer; white-space: nowrap; text-align: center;
       -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); background: var(--surface);
       -webkit-tap-highlight-color: transparent;
       transition: background 0.15s ease, border-color 0.15s ease;
     }
-    .pill:hover { background: rgba(24, 34, 60, 0.80); border-color: rgba(255, 255, 255, 0.28); }
+    @media (hover: hover) {
+      .pill:hover { background: rgba(24, 34, 60, 0.86); border-color: rgba(255, 255, 255, 0.30); }
+    }
     .pill.active {
-      background: rgba(126, 200, 255, 0.22);
-      border-color: rgba(126, 200, 255, 0.6);
-      color: #fff;
+      background: rgba(20, 62, 108, 0.88);
+      border-color: rgba(126, 200, 255, 0.90);
+      color: #ffffff;
+      font-weight: 600;
     }
     /* Fixed min-widths prevent neighboring controls from shifting when labels change. */
     #btn-view   { min-width: 122px; }
