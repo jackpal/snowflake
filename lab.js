@@ -18,7 +18,7 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=35';
+} from './gpu.js?v=36';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { ReiterGrower } from './reiter_grower.js?v=8';
@@ -695,7 +695,15 @@ export async function mountLab(canvas, host = null) {
     }).catch(() => {});
   }
 
+  let needsResize = true;
+  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => { needsResize = true; }) : null;
+  ro?.observe(canvas);
+  const onWinResize = () => { needsResize = true; };
+  window.addEventListener('resize', onWinResize, { signal: ac.signal });
+
   function resize() {
+    if (!needsResize && hdrTarget) return;
+    needsResize = false;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
     const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
@@ -747,22 +755,16 @@ export async function mountLab(canvas, host = null) {
 
   let lastDraw = 0;
   const frameIntervalMs = 1000 / TARGET_FPS;
-  const scheduleNext = (delayMs = 0) => {
-    if (!alive) return;
-    if (delayMs > 4) {
-      frameTimer = setTimeout(() => {
-        if (alive) rafId = requestAnimationFrame(frame);
-      }, delayMs);
-    } else {
-      rafId = requestAnimationFrame(frame);
-    }
-  };
 
   function frame(now) {
-    if (!alive) return;
+    if (!alive) {
+      ro?.disconnect();
+      return;
+    }
     const sinceLast = now - lastDraw;
-    if (sinceLast < frameIntervalMs - 2.0) {
-      scheduleNext(frameIntervalMs - sinceLast - 1.5);
+    // Stay strictly vsync-locked inside rAF (29.3ms threshold locks cleanly to 2nd 60Hz / 4th 120Hz vsync).
+    if (sinceLast < frameIntervalMs - 4.0) {
+      rafId = requestAnimationFrame(frame);
       return;
     }
     lastDraw = now;
@@ -982,18 +984,36 @@ export async function mountLab(canvas, host = null) {
     scenePass.setPipeline(blit.pipeline);
     scenePass.setBindGroup(0, blitBindGroup);
     scenePass.draw(3);
-    if (activeHiResGpu?.bindGroup) {
-      scenePass.setPipeline(hires.pipeline);
-      scenePass.setBindGroup(0, activeHiResGpu.bindGroup);
-      scenePass.draw(3);
-    } else if (activeVolGpu) {
-      scenePass.setPipeline(volume.pipeline);
-      scenePass.setBindGroup(0, activeVolGpu.bindGroup);
-      scenePass.draw(3);
-    } else if (!isVolMode && !isHiResMode) {
-      scenePass.setPipeline(crystal.pipeline);
-      scenePass.setBindGroup(0, crystal.bindGroup);
-      scenePass.draw(3);
+    // Scissor crystal pass to its projected bounding box (skips ~40-65% empty sky on wide Retina screens).
+    const camZ = 2.35 / Math.max(state.scale, 0.12);
+    const boundR = isHiResMode ? 1.06 : 1.12;
+    let halfW = 0.5;
+    let halfH = 0.5;
+    if (camZ > boundR * 1.06) {
+      const ndcR = (boundR / Math.sqrt(camZ * camZ - boundR * boundR)) / 0.62;
+      const aspect = canvas.width / Math.max(1, canvas.height);
+      halfW = Math.min(0.5, (ndcR / aspect) * 0.5 * 1.04);
+      halfH = Math.min(0.5, ndcR * 0.5 * 1.04);
+    }
+    const sx0 = Math.max(0, Math.floor((0.5 - halfW) * canvas.width));
+    const sy0 = Math.max(0, Math.floor((0.5 - halfH) * canvas.height));
+    const sx1 = Math.min(canvas.width, Math.ceil((0.5 + halfW) * canvas.width));
+    const sy1 = Math.min(canvas.height, Math.ceil((0.5 + halfH) * canvas.height));
+    if (sx1 > sx0 && sy1 > sy0) {
+      scenePass.setScissorRect(sx0, sy0, sx1 - sx0, sy1 - sy0);
+      if (activeHiResGpu?.bindGroup) {
+        scenePass.setPipeline(hires.pipeline);
+        scenePass.setBindGroup(0, activeHiResGpu.bindGroup);
+        scenePass.draw(3);
+      } else if (activeVolGpu) {
+        scenePass.setPipeline(volume.pipeline);
+        scenePass.setBindGroup(0, activeVolGpu.bindGroup);
+        scenePass.draw(3);
+      } else if (!isVolMode && !isHiResMode) {
+        scenePass.setPipeline(crystal.pipeline);
+        scenePass.setBindGroup(0, crystal.bindGroup);
+        scenePass.draw(3);
+      }
     }
     scenePass.end();
 
@@ -1046,8 +1066,7 @@ export async function mountLab(canvas, host = null) {
     }
 
     if (!alive) return;
-    const elapsedMs = performance.now() - now;
-    scheduleNext(Math.max(0, frameIntervalMs - elapsedMs - 2.0));
+    rafId = requestAnimationFrame(frame);
   }
 
   rafId = requestAnimationFrame(frame);

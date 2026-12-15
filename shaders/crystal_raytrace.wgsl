@@ -796,8 +796,14 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
 
     // Material Mode 1: Opaque Silvery Metal (bright cloudless blue sky ambient + warm yellow sunlight highlights)
     if (u.material_mode == 1u) {
-      let ao = select(clamp(1.0 - max(0.0, 0.032 - map_crystal(p + n * 0.032).x) * 12.0, 0.42, 1.0), calc_ao_3d(p, n), is_hero);
-      let sh = select(1.0, calc_soft_shadow_3d(p + n * 0.008, u.light_dir), is_hero);
+      var ao = 1.0;
+      var sh = 1.0;
+      if (is_hero) {
+        ao = calc_ao_3d(p, n);
+        sh = calc_soft_shadow_3d(p + n * 0.008, u.light_dir);
+      } else {
+        ao = clamp(1.0 - max(0.0, 0.032 - map_crystal(p + n * 0.032).x) * 12.0, 0.42, 1.0);
+      }
       let env_sharp = eval_environment(r_dir, u.studio_mode, edge_var * 0.65);
       let sky_blue = mix(vec3<f32>(0.24, 0.54, 1.18), vec3<f32>(0.58, 0.88, 1.55), r_dir.y * 0.5 + 0.5);
       let sun_sharp = vec3<f32>(7.2, 5.8, 1.8) * spec_lobe_aa(r_dir, u.light_dir, 42.0, edge_var * 0.55);
@@ -814,8 +820,14 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
 
     // Material Mode 2: Opaque Matte White Powdered Snow in Bright Cloudless Sunlight (vivid blue sky GI + self-shadowing)
     if (u.material_mode == 2u) {
-      let ao = select(clamp(1.0 - max(0.0, 0.032 - map_crystal(p + n * 0.032).x) * 12.0, 0.42, 1.0), calc_ao_3d(p, n), is_hero);
-      let sh = select(1.0, calc_soft_shadow_3d(p + n * 0.008, u.light_dir), is_hero);
+      var ao = 1.0;
+      var sh = 1.0;
+      if (is_hero) {
+        ao = calc_ao_3d(p, n);
+        sh = calc_soft_shadow_3d(p + n * 0.008, u.light_dir);
+      } else {
+        ao = clamp(1.0 - max(0.0, 0.032 - map_crystal(p + n * 0.032).x) * 12.0, 0.42, 1.0);
+      }
       let ndl_raw = dot(n, u.light_dir);
       let wrap_diff = clamp((ndl_raw + 0.22) / 1.22, 0.0, 1.0);
       let sun_col = vec3<f32>(2.15, 1.96, 1.62);

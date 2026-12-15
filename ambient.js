@@ -18,12 +18,12 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=35';
+} from './gpu.js?v=36';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=36';
 import { ReiterGrower } from './reiter_grower.js?v=8';
-import { mountLab } from './lab.js?v=59';
+import { mountLab } from './lab.js?v=60';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const MATERIALS = ['Mixed', 'Pure Ice', 'Silver', 'Snow'];
@@ -1675,8 +1675,9 @@ async function startWebGPU3D(canvas, myGen) {
       return;
     }
     const sinceLast = now - lastDraw;
-    if (sinceLast < frameIntervalMs - 2.0 && !state.dirty && !needsResize) {
-      scheduleNext(frameIntervalMs - sinceLast - 1.5);
+    // Stay strictly vsync-locked inside rAF (29.3ms threshold locks cleanly to 2nd 60Hz / 4th 120Hz vsync).
+    if (sinceLast < frameIntervalMs - 4.0 && !state.dirty && !needsResize) {
+      state.rafId = requestAnimationFrame(frame);
       return;
     }
     resize();
@@ -2016,8 +2017,7 @@ async function startWebGPU3D(canvas, myGen) {
       fpsFrames = 0;
     }
 
-    const elapsedMs = performance.now() - now;
-    scheduleNext(Math.max(0, frameIntervalMs - elapsedMs - 2.0));
+    state.rafId = requestAnimationFrame(frame);
   }
 
   state.rafId = requestAnimationFrame(frame);
