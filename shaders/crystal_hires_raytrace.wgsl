@@ -355,8 +355,8 @@ fn trace_hd_ray(
 
     // Material Mode 1: Opaque Silvery Metal (bright cloudless blue sky ambient + warm yellow sunlight highlights)
     if (u.material_mode == 1u) {
-      let ao = calc_ao(p, n);
-      let sh = calc_soft_shadow(p + n * 0.006, u.light_dir);
+      let ao = select(clamp(1.0 - max(0.0, 0.028 - sample_hd(p + n * 0.028).x) * 14.0, 0.42, 1.0), calc_ao(p, n), is_hero);
+      let sh = select(1.0, calc_soft_shadow(p + n * 0.006, u.light_dir), is_hero);
       let pulse = 1.0 + u.bell_pulse * 0.45;
       let env_sharp = eval_environment(r_dir, u.studio_mode, edge_var * 0.65);
       let sky_blue = mix(vec3<f32>(0.24, 0.54, 1.18), vec3<f32>(0.58, 0.88, 1.55), r_dir.y * 0.5 + 0.5);
@@ -374,8 +374,8 @@ fn trace_hd_ray(
 
     // Material Mode 2: Opaque Matte White Powdered Snow in Bright Cloudless Sunlight (vivid blue sky GI + self-shadowing)
     if (u.material_mode == 2u) {
-      let ao = calc_ao(p, n);
-      let sh = calc_soft_shadow(p + n * 0.006, u.light_dir);
+      let ao = select(clamp(1.0 - max(0.0, 0.028 - sample_hd(p + n * 0.028).x) * 14.0, 0.42, 1.0), calc_ao(p, n), is_hero);
+      let sh = select(1.0, calc_soft_shadow(p + n * 0.006, u.light_dir), is_hero);
       let ndl_raw = dot(n, u.light_dir);
       let wrap_diff = clamp((ndl_raw + 0.22) / 1.22, 0.0, 1.0);
       let sun_col = vec3<f32>(2.15, 1.96, 1.62);
@@ -471,14 +471,11 @@ fn rotate_by_quat(v: vec3<f32>, q: vec4<f32>) -> vec3<f32> {
   return v + q.w * t + cross(uq, t);
 }
 
-fn shade_sample(uv: vec2<f32>, aspect: f32) -> vec4<f32> {
+fn shade_sample(uv: vec2<f32>, aspect: f32, ro: vec3<f32>, q: vec4<f32>, q_inv: vec4<f32>) -> vec4<f32> {
   let ndc = vec2<f32>((uv.x * 2.0 - 1.0) * aspect, (uv.y * 2.0 - 1.0)) - u.offset_ndc;
-  let cam_pos = vec3<f32>(0.0, 0.0, 2.35 / max(u.crystal_scale, 0.12));
   let ray_dir = normalize(vec3<f32>(ndc * 0.62, -1.0));
-  let q = normalize(u.rot_quat);
-  let q_inv = vec4<f32>(-q.xyz, q.w);
   let screen_uv = vec2<f32>(uv.x, 1.0 - uv.y);
-  let res = trace_hd_ray(rotate_by_quat(cam_pos, q), rotate_by_quat(ray_dir, q), screen_uv, aspect, q_inv);
+  let res = trace_hd_ray(ro, rotate_by_quat(ray_dir, q), screen_uv, aspect, q_inv);
   let df = select(clamp(u.depth_fade, 0.0, 1.0), 1.0, u.depth_fade <= 0.001);
   // Keep Silver and Snow materials 100% opaque on both hero and background flakes.
   let out_a = select(res.a * df, select(0.0, 1.0, res.a > 0.01), u.material_mode != 0u);
@@ -490,19 +487,27 @@ fn shade_sample(uv: vec2<f32>, aspect: f32) -> vec4<f32> {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let aspect = u.resolution.x / max(u.resolution.y, 1.0);
   let px = vec2<f32>(1.0) / max(u.resolution, vec2<f32>(1.0));
+  // Hoist per-flake invariant camera origin & quaternion out of SSAA samples.
+  let q = normalize(u.rot_quat);
+  let q_inv = vec4<f32>(-q.xyz, q.w);
+  let ro = rotate_by_quat(vec3<f32>(0.0, 0.0, 2.35 / max(u.crystal_scale, 0.12)), q);
   var sum = vec4<f32>(0.0);
   if (u.ssaa_samples >= 4u) {
-    let s0 = shade_sample(in.uv + vec2<f32>( 0.125,  0.375) * px, aspect);
+    let s0 = shade_sample(in.uv + vec2<f32>( 0.125,  0.375) * px, aspect, ro, q, q_inv);
     if (s0.a <= 0.001) {
       sum = s0;
     } else {
       sum = (s0
-          + shade_sample(in.uv + vec2<f32>( 0.375, -0.125) * px, aspect)
-          + shade_sample(in.uv + vec2<f32>(-0.125, -0.375) * px, aspect)
-          + shade_sample(in.uv + vec2<f32>(-0.375,  0.125) * px, aspect)) * 0.25;
+          + shade_sample(in.uv + vec2<f32>( 0.375, -0.125) * px, aspect, ro, q, q_inv)
+          + shade_sample(in.uv + vec2<f32>(-0.125, -0.375) * px, aspect, ro, q, q_inv)
+          + shade_sample(in.uv + vec2<f32>(-0.375,  0.125) * px, aspect, ro, q, q_inv)) * 0.25;
     }
+  } else if (u.ssaa_samples >= 2u) {
+    let s0 = shade_sample(in.uv + vec2<f32>(-0.25,  0.25) * px, aspect, ro, q, q_inv);
+    let s1 = shade_sample(in.uv + vec2<f32>( 0.25, -0.25) * px, aspect, ro, q, q_inv);
+    sum = (s0 + s1) * 0.5;
   } else {
-    sum = shade_sample(in.uv, aspect);
+    sum = shade_sample(in.uv, aspect, ro, q, q_inv);
   }
   return vec4<f32>(max(sum.rgb, vec3<f32>(0.0)), sum.a);
 }

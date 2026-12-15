@@ -18,12 +18,12 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=34';
+} from './gpu.js?v=35';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=35';
 import { ReiterGrower } from './reiter_grower.js?v=8';
-import { mountLab } from './lab.js?v=58';
+import { mountLab } from './lab.js?v=59';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const MATERIALS = ['Mixed', 'Pure Ice', 'Silver', 'Snow'];
@@ -63,16 +63,13 @@ const state = {
     : 0, // Default: Mixed (Pure Ice + Silver + Matte Snow together)
   autoCycle: Boolean(initialSettings.autoCycle),
   cycleTimer: 0,
-  bgTransPending: false,
-  bgTransProgress: 1.0,
-  bgTransStyle: 0,
   savedVoice: ['xylophone', 'bells', 'organ'].includes(initialSettings.musicVoice)
     ? initialSettings.musicVoice
     : 'xylophone',
   dirty: true,
   paused: false,
   uiHidden: false,
-  ssaaSamples: (window.devicePixelRatio || 1) >= 1.5 ? 1 : 4,
+  ssaaSamples: (window.devicePixelRatio || 1) >= 1.5 ? 1 : 2,
   atlas: [],
   atlasIdx: 0,
   texCache: new Map(), // id -> { texture, view }
@@ -390,7 +387,7 @@ function hitTest2DFlake(f, px, py, w, h, scaleFactor) {
 async function ensureTextureLoaded(device, meta) {
   if (!meta) return null;
   if (state.texCache.has(meta.id)) return state.texCache.get(meta.id);
-  const res = await fetch(`./assets/hires/${meta.file}`, { cache: 'force-cache' });
+  const res = await fetch(`../assets/hires/${meta.file}`, { cache: 'force-cache' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   let ab;
   if (meta.file.endsWith('.gz') && typeof DecompressionStream !== 'undefined') {
@@ -629,8 +626,6 @@ function bindUI() {
   studioBtn?.addEventListener('click', () => {
     state.studioMode = (state.studioMode + 1) % STUDIOS.length;
     if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
-    state.bgTransPending = true;
-    state.bgTransStyle = (state.bgTransStyle + 1) % 3;
     state.cycleTimer = 0;
     studioBtn.textContent = STUDIOS[state.studioMode];
     state.labHandle?.setStudioMode(state.studioMode);
@@ -1332,7 +1327,7 @@ async function startWebGPU3D(canvas, myGen) {
     return;
   }
 
-  const { device, context, format, hdrMode } = gpu;
+  const { device, context, format, hdrMode, hdrCompactFormat } = gpu;
   state.gpuDevice = device;
   const statusPill = document.getElementById('status-pill');
   device.lost.then((info) => {
@@ -1352,12 +1347,12 @@ async function startWebGPU3D(canvas, myGen) {
   ]);
   if (myGen !== state.renderGen) return;
 
-  const backdrop = createBackdropPipeline(device, sceneFormat, backdropMod);
+  const backdrop = createBackdropPipeline(device, hdrCompactFormat, backdropMod);
   const blit = createBlitPipeline(device, sceneFormat);
-  const neonBackdrop = createNeonBackdropPipeline(device, sceneFormat);
+  const neonBackdrop = createNeonBackdropPipeline(device, hdrCompactFormat);
   const crystal = createCrystalPipeline(device, sceneFormat, crystalMod);
   const hires = createHiResPipeline(device, sceneFormat, hiresMod);
-  const post = createPostPipeline(device, sceneFormat, format, postMod);
+  const post = createPostPipeline(device, hdrCompactFormat, format, postMod);
 
   state.reiterGrower = new ReiterGrower(device, reiterMod, 256);
   state.reiterGrower.beginJob();
@@ -1387,9 +1382,7 @@ async function startWebGPU3D(canvas, myGen) {
   }
 
   let backdropTarget = null;
-  let prevBackdropTarget = null;
   let blitBindGroup = null;
-  const blitData = new Float32Array(4);
   let hdrTarget = null;
   let bloomH = null;
   let bloomV = null;
@@ -1412,6 +1405,7 @@ async function startWebGPU3D(canvas, myGen) {
 
   let needsResize = true;
   let renderedBgKey = '';
+  let bgFrameCount = 0;
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => { needsResize = true; state.dirty = true; }) : null;
   ro?.observe(canvas);
   const onWinResize = () => { needsResize = true; state.dirty = true; };
@@ -1429,7 +1423,6 @@ async function startWebGPU3D(canvas, myGen) {
     }
     if (!hdrTarget || hdrTarget.width !== w || hdrTarget.height !== h) {
       if (backdropTarget) backdropTarget.texture.destroy();
-      if (prevBackdropTarget) prevBackdropTarget.texture.destroy();
       if (hdrTarget) hdrTarget.texture.destroy();
       if (bloomH) bloomH.texture.destroy();
       if (bloomV) bloomV.texture.destroy();
@@ -1437,19 +1430,14 @@ async function startWebGPU3D(canvas, myGen) {
       const bh = Math.max(1, Math.floor(h / 2));
       const bloomW = Math.max(1, Math.floor(w / 4));
       const bloomH_ = Math.max(1, Math.floor(h / 4));
-      // Half-res bokeh buffers (cur + prev snapshot for frosty tear/wipe transitions).
-      backdropTarget = createHdrTarget(device, bw, bh, true);
-      prevBackdropTarget = createHdrTarget(device, bw, bh, true);
-      blitBindGroup = blit.makeBindGroup(backdropTarget.view, prevBackdropTarget.view);
-      state.bgTransProgress = 1.0;
-      state.bgTransPending = false;
-      blitData[0] = 1.0;
-      device.queue.writeBuffer(blit.uniformBuffer, 0, blitData);
+      // Half-res bokeh buffer (compact rg11b10ufloat when supported cuts bandwidth 50%).
+      backdropTarget = createHdrTarget(device, bw, bh, hdrCompactFormat);
+      blitBindGroup = blit.makeBindGroup(backdropTarget.view);
       state.backdropTarget = backdropTarget;
-      hdrTarget = createHdrTarget(device, w, h);
+      hdrTarget = createHdrTarget(device, w, h, sceneFormat);
       // Quarter-res bloom buffers cut post-process bandwidth by ~85%.
-      bloomH = createHdrTarget(device, bloomW, bloomH_);
-      bloomV = createHdrTarget(device, bloomW, bloomH_);
+      bloomH = createHdrTarget(device, bloomW, bloomH_, hdrCompactFormat);
+      bloomV = createHdrTarget(device, bloomW, bloomH_, hdrCompactFormat);
       postBindGroups = post.makeBindGroups(hdrTarget.view, bloomH.view, bloomV.view);
       // Upload static post uniforms only on resize (not every frame).
       postF32[0] = w;
@@ -1676,17 +1664,12 @@ async function startWebGPU3D(canvas, myGen) {
           state.studioMode = (state.studioMode + 1) % STUDIOS.length;
           state.materialMode = (state.materialMode + 1) % MATERIALS.length;
           if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
-          state.bgTransPending = true;
-          state.bgTransStyle = (state.bgTransStyle + 1) % 3;
           const sBtn = document.getElementById('btn-studio');
           if (sBtn) sBtn.textContent = STUDIOS[state.studioMode];
           const mBtn = document.getElementById('btn-material');
           if (mBtn) mBtn.textContent = MATERIALS[state.materialMode];
           state.dirty = true;
         }
-      }
-      if (state.bgTransProgress < 1.0) {
-        state.bgTransProgress = Math.min(1.0, state.bgTransProgress + dt / 1.15);
       }
       // Grow the next unique live Reiter crystal gently on the GPU after startup settles.
       if (state.reiterGrower && state.elapsed > 1.5 && state.reiterQueue.length < 2) {
@@ -1880,27 +1863,12 @@ async function startWebGPU3D(canvas, myGen) {
     }
 
     const encoder = device.createCommandEncoder();
-    // Snapshot the outgoing backdrop before overwriting it when a studio switch occurs.
-    if (state.bgTransPending && backdropTarget && prevBackdropTarget && renderedBgKey !== '') {
-      encoder.copyTextureToTexture(
-        { texture: backdropTarget.texture },
-        { texture: prevBackdropTarget.texture },
-        [backdropTarget.width, backdropTarget.height, 1],
-      );
-      state.bgTransProgress = 0.0;
-      state.bgTransPending = false;
-    } else {
-      state.bgTransPending = false;
-    }
-    blitData[0] = state.bgTransProgress;
-    blitData[1] = state.bgTransStyle;
-    blitData[2] = phase;
-    blitData[3] = 0.0;
-    device.queue.writeBuffer(blit.uniformBuffer, 0, blitData);
-
     const isStaticStudio = state.studioMode === 1 || state.studioMode === 2;
     const bgKey = `${state.studioMode}:${backdropTarget.width}x${backdropTarget.height}`;
-    if (!isStaticStudio || renderedBgKey !== bgKey) {
+    // Cache static studios; throttle slow animated backdrops to 15 Hz (full 30 Hz on chimes/switch).
+    const needBg = renderedBgKey !== bgKey || (!isStaticStudio && (bgFrameCount % 2 === 0 || state.bellPulse > 0.05));
+    bgFrameCount++;
+    if (needBg) {
       const bgPass = encoder.beginRenderPass({
         colorAttachments: [{
           view: backdropTarget.view,

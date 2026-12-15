@@ -71,11 +71,12 @@ fn fs_blur_v(in: VsOut) -> @location(0) vec4<f32> {
   let step_x = u.blur_scale * 1.4 / max(u.resolution.x, 1.0);
   let step_y = u.blur_scale * 1.4 / max(u.resolution.y, 1.0);
   let dy = vec2<f32>(0.0, step_y);
+  // Bilinear tap-folding: combine taps 1 & 2 (w=0.1946+0.1216=0.3162, offset=1.3846) into 1 hardware linear fetch.
+  let w12 = G_W1 + G_W2;
+  let off12 = (G_W1 * 1.0 + G_W2 * 2.0) / w12;
   var acc = textureSampleLevel(tex_a, lin_samp, in.uv, 0.0).rgb * G_W0;
-  acc = acc + (textureSampleLevel(tex_a, lin_samp, in.uv + dy * 1.0, 0.0).rgb
-             + textureSampleLevel(tex_a, lin_samp, in.uv - dy * 1.0, 0.0).rgb) * G_W1;
-  acc = acc + (textureSampleLevel(tex_a, lin_samp, in.uv + dy * 2.0, 0.0).rgb
-             + textureSampleLevel(tex_a, lin_samp, in.uv - dy * 2.0, 0.0).rgb) * G_W2;
+  acc = acc + (textureSampleLevel(tex_a, lin_samp, in.uv + dy * off12, 0.0).rgb
+             + textureSampleLevel(tex_a, lin_samp, in.uv - dy * off12, 0.0).rgb) * w12;
   acc = acc + (textureSampleLevel(tex_a, lin_samp, in.uv + dy * 3.0, 0.0).rgb
              + textureSampleLevel(tex_a, lin_samp, in.uv - dy * 3.0, 0.0).rgb) * G_W3;
   // Subtle 4-point diagonal diffraction star-glint on ultra-bright HDR highlights (zero extra render passes).

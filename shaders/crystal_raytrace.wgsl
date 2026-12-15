@@ -748,8 +748,10 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
 
   var bounces = 0;
   let slab_span = max(0.05, t_exit - t_enter);
+  let is_hero = u.depth_fade <= 0.001 || u.depth_fade >= 0.99;
+  let max_bounces = select(2, 3, is_hero);
 
-  for (var bounce: i32 = 0; bounce < 3; bounce = bounce + 1) {
+  for (var bounce: i32 = 0; bounce < max_bounces; bounce = bounce + 1) {
     var t = 0.0;
     var hit = false;
     var film_mask = 0.0;
@@ -794,8 +796,8 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
 
     // Material Mode 1: Opaque Silvery Metal (bright cloudless blue sky ambient + warm yellow sunlight highlights)
     if (u.material_mode == 1u) {
-      let ao = calc_ao_3d(p, n);
-      let sh = calc_soft_shadow_3d(p + n * 0.008, u.light_dir);
+      let ao = select(clamp(1.0 - max(0.0, 0.032 - map_crystal(p + n * 0.032).x) * 12.0, 0.42, 1.0), calc_ao_3d(p, n), is_hero);
+      let sh = select(1.0, calc_soft_shadow_3d(p + n * 0.008, u.light_dir), is_hero);
       let env_sharp = eval_environment(r_dir, u.studio_mode, edge_var * 0.65);
       let sky_blue = mix(vec3<f32>(0.24, 0.54, 1.18), vec3<f32>(0.58, 0.88, 1.55), r_dir.y * 0.5 + 0.5);
       let sun_sharp = vec3<f32>(7.2, 5.8, 1.8) * spec_lobe_aa(r_dir, u.light_dir, 42.0, edge_var * 0.55);
@@ -812,8 +814,8 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
 
     // Material Mode 2: Opaque Matte White Powdered Snow in Bright Cloudless Sunlight (vivid blue sky GI + self-shadowing)
     if (u.material_mode == 2u) {
-      let ao = calc_ao_3d(p, n);
-      let sh = calc_soft_shadow_3d(p + n * 0.008, u.light_dir);
+      let ao = select(clamp(1.0 - max(0.0, 0.032 - map_crystal(p + n * 0.032).x) * 12.0, 0.42, 1.0), calc_ao_3d(p, n), is_hero);
+      let sh = select(1.0, calc_soft_shadow_3d(p + n * 0.008, u.light_dir), is_hero);
       let ndl_raw = dot(n, u.light_dir);
       let wrap_diff = clamp((ndl_raw + 0.22) / 1.22, 0.0, 1.0);
       let sun_col = vec3<f32>(2.15, 1.96, 1.62);
@@ -907,13 +909,9 @@ fn rotate_by_quat(v: vec3<f32>, q: vec4<f32>) -> vec3<f32> {
   return v + q.w * t + cross(u, t);
 }
 
-fn shade_sample(uv: vec2<f32>, aspect: f32) -> vec4<f32> {
+fn shade_sample(uv: vec2<f32>, aspect: f32, ro: vec3<f32>, q: vec4<f32>) -> vec4<f32> {
   let ndc = vec2<f32>((uv.x * 2.0 - 1.0) * aspect, (uv.y * 2.0 - 1.0)) - u.offset_ndc;
-  let cam_pos = vec3<f32>(0.0, 0.0, 2.35 / max(u.crystal_scale, 0.12));
   let ray_dir = normalize(vec3<f32>(ndc * 0.62, -1.0));
-
-  let q = normalize(u.rot_quat);
-  let ro = rotate_by_quat(cam_pos, q);
   let rd = rotate_by_quat(ray_dir, q);
 
   let res = trace_crystal_ray(ro, rd);
@@ -928,6 +926,9 @@ fn shade_sample(uv: vec2<f32>, aspect: f32) -> vec4<f32> {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let aspect = u.resolution.x / max(u.resolution.y, 1.0);
   let px = vec2<f32>(1.0) / max(u.resolution, vec2<f32>(1.0));
+  // Hoist per-flake invariant camera origin & quaternion out of SSAA samples.
+  let q = normalize(u.rot_quat);
+  let ro = rotate_by_quat(vec3<f32>(0.0, 0.0, 2.35 / max(u.crystal_scale, 0.12)), q);
 
   var sum = vec4<f32>(0.0);
   if (u.ssaa_samples >= 8u) {
@@ -939,7 +940,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       vec2<f32>( 0.250, -0.250), vec2<f32>(-0.250, -0.250),
     );
     for (var i: i32 = 0; i < 8; i = i + 1) {
-      sum = sum + shade_sample(in.uv + offsets[i] * px, aspect);
+      sum = sum + shade_sample(in.uv + offsets[i] * px, aspect, ro, q);
     }
     sum = sum * 0.125;
   } else if (u.ssaa_samples >= 4u) {
@@ -948,20 +949,22 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let o1 = vec2<f32>( 0.375, -0.125) * px;
     let o2 = vec2<f32>(-0.125, -0.375) * px;
     let o3 = vec2<f32>(-0.375,  0.125) * px;
-    let s0 = shade_sample(in.uv + o0, aspect);
-    // Cheap early-out: if center/first sample completely misses the crystal, skip the remaining 3 samples.
-    // Preserves crisp 4x RGSS on every lit pixel and silhouette edge while cutting empty-space cost ~4x.
+    let s0 = shade_sample(in.uv + o0, aspect, ro, q);
     if (s0.a <= 0.001 && u.crystal_kind == 4u) {
       sum = s0;
     } else {
       sum = s0
-          + shade_sample(in.uv + o1, aspect)
-          + shade_sample(in.uv + o2, aspect)
-          + shade_sample(in.uv + o3, aspect);
+          + shade_sample(in.uv + o1, aspect, ro, q)
+          + shade_sample(in.uv + o2, aspect, ro, q)
+          + shade_sample(in.uv + o3, aspect, ro, q);
       sum = sum * 0.25;
     }
+  } else if (u.ssaa_samples >= 2u) {
+    let s0 = shade_sample(in.uv + vec2<f32>(-0.25,  0.25) * px, aspect, ro, q);
+    let s1 = shade_sample(in.uv + vec2<f32>( 0.25, -0.25) * px, aspect, ro, q);
+    sum = (s0 + s1) * 0.5;
   } else {
-    sum = shade_sample(in.uv, aspect);
+    sum = shade_sample(in.uv, aspect, ro, q);
   }
 
   // Output linear scene-referred HDR (tone mapped + glint-bloomed by shaders/post_hdr.wgsl)

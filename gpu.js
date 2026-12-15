@@ -12,7 +12,9 @@ export async function initWebGPU(canvas) {
   if (!adapter) {
     throw new Error('No compatible WebGPU adapter found.');
   }
-  const device = await adapter.requestDevice();
+  const hasRg11 = adapter.features?.has('rg11b10ufloat-renderable') || false;
+  const device = await adapter.requestDevice(hasRg11 ? { requiredFeatures: ['rg11b10ufloat-renderable'] } : undefined);
+  const hdrCompactFormat = hasRg11 ? 'rg11b10ufloat' : 'rgba16float';
   const context = canvas.getContext('webgpu');
 
   // Default to AgX tone mapping so dark-field backdrops never crush on non-XDR displays;
@@ -37,10 +39,10 @@ export async function initWebGPU(canvas) {
     context.configure({ device, format, alphaMode: 'opaque' });
   }
 
-  return { adapter, device, context, format, hdrMode };
+  return { adapter, device, context, format, hdrMode, hdrCompactFormat };
 }
 
-export const SHADER_VERSION = '34';
+export const SHADER_VERSION = '35';
 
 export async function loadShaderModule(device, url) {
   const sep = url.includes('?') ? '&' : '?';
@@ -52,14 +54,12 @@ export async function loadShaderModule(device, url) {
   return device.createShaderModule({ label: url, code });
 }
 
-export function createHdrTarget(device, width, height, allowCopy = false) {
-  let usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
-  if (allowCopy) usage |= GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST;
+export function createHdrTarget(device, width, height, targetFormat = 'rgba16float') {
   const texture = device.createTexture({
-    label: 'scene_hdr_rgba16f',
+    label: `scene_hdr_${targetFormat}`,
     size: [width, height, 1],
-    format: 'rgba16float',
-    usage,
+    format: targetFormat,
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
   });
   return { texture, view: texture.createView(), width, height };
 }
@@ -91,25 +91,11 @@ export function createBackdropPipeline(device, sceneFormat, module) {
 }
 
 export function createBlitPipeline(device, sceneFormat) {
-  const uniformBuffer = device.createBuffer({
-    size: 16,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
-  device.queue.writeBuffer(uniformBuffer, 0, new Float32Array([1.0, 0.0, 0.0, 0.0]));
-
   const module = device.createShaderModule({
     label: 'backdrop_blit',
     code: `
-      struct BlitUniforms {
-        progress: f32, // 0..1 (>=1 means idle, single tap)
-        style: f32,    // 0=diagonal frost tear, 1=radial frost iris, 2=vertical snow curtain
-        time: f32,
-        pad0: f32,
-      };
       @group(0) @binding(0) var src_tex: texture_2d<f32>;
       @group(0) @binding(1) var src_samp: sampler;
-      @group(0) @binding(2) var prev_tex: texture_2d<f32>;
-      @group(0) @binding(3) var<uniform> bu: BlitUniforms;
 
       struct VsOut {
         @builtin(position) pos: vec4<f32>,
@@ -130,29 +116,7 @@ export function createBlitPipeline(device, sceneFormat) {
 
       @fragment
       fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-        let cur = textureSampleLevel(src_tex, src_samp, in.uv, 0.0);
-        if (bu.progress >= 0.999) {
-          return cur;
-        }
-        let prev = textureSampleLevel(prev_tex, src_samp, in.uv, 0.0);
-        let p = smoothstep(0.0, 1.0, bu.progress);
-        let tear = sin(in.uv.y * 23.0 + bu.time * 1.5) * 0.024
-                 + sin(in.uv.x * 31.0 - in.uv.y * 17.0) * 0.014
-                 + sin((in.uv.x + in.uv.y) * 53.0) * 0.007;
-        var field = 0.0;
-        if (bu.style < 0.5) {
-          field = in.uv.x * 0.72 + in.uv.y * 0.28 + tear;
-        } else if (bu.style < 1.5) {
-          field = length(in.uv - vec2<f32>(0.5)) * 1.38 + tear * 0.8;
-        } else {
-          field = in.uv.y + tear * 1.1;
-        }
-        let cut = mix(-0.14, 1.14, p);
-        let mask = 1.0 - smoothstep(cut - 0.032, cut + 0.032, field);
-        let seam = exp(-abs(field - cut) * 44.0) * sin(p * 3.1415926);
-        let glint = 0.75 + 0.55 * sin(in.uv.y * 120.0 + in.uv.x * 95.0 + bu.time * 8.0);
-        let frost = vec3<f32>(0.55, 0.82, 1.25) * seam * glint * 0.72;
-        return vec4<f32>(mix(prev.rgb, cur.rgb, mask) + frost, 1.0);
+        return textureSampleLevel(src_tex, src_samp, in.uv, 0.0);
       }
     `,
   });
@@ -173,18 +137,16 @@ export function createBlitPipeline(device, sceneFormat) {
     },
     primitive: { topology: 'triangle-list' },
   });
-  function makeBindGroup(textureView, prevView = textureView) {
+  function makeBindGroup(textureView) {
     return device.createBindGroup({
       layout: pipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: textureView },
         { binding: 1, resource: sampler },
-        { binding: 2, resource: prevView },
-        { binding: 3, resource: { buffer: uniformBuffer } },
       ],
     });
   }
-  return { pipeline, sampler, uniformBuffer, makeBindGroup };
+  return { pipeline, sampler, makeBindGroup };
 }
 
 // Generates a soft out-of-focus neon-tube sign texture ("MERRY" in red, "CHRISTMAS" in green).

@@ -18,7 +18,7 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=34';
+} from './gpu.js?v=35';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { ReiterGrower } from './reiter_grower.js?v=8';
@@ -53,7 +53,7 @@ const state = {
   studioMode: 0,
   materialMode: 0, // 0=Mixed, 1=Pure Ice, 2=Silver, 3=Snow
   mixedMatIdx: 0,
-  ssaaSamples: (window.devicePixelRatio || 1) >= 1.5 ? 1 : 4,
+  ssaaSamples: (window.devicePixelRatio || 1) >= 1.5 ? 1 : 2,
   paused: false,
   uiHidden: false,
   showCaption: true,
@@ -255,7 +255,7 @@ let hiresPipelineRef = null;
 async function ensureHiResLoaded(meta) {
   if (!meta || !gpuRef || !hiresPipelineRef || state.hiresCache.has(meta.id)) return;
   try {
-    const res = await fetch(`./assets/hires/${meta.file}`, { cache: 'force-cache' });
+    const res = await fetch(`../assets/hires/${meta.file}`, { cache: 'force-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     let ab;
     if (meta.file.endsWith('.gz') && typeof DecompressionStream !== 'undefined') {
@@ -295,7 +295,7 @@ async function ensureVolumeLoaded(meta) {
   if (!meta || !gpuRef || !volPipelineRef || state.volCache.has(meta.id)) return;
   state.volLoading = true;
   try {
-    const res = await fetch(`./assets/volumes/${meta.file}`, { cache: 'force-cache' });
+    const res = await fetch(`../assets/volumes/${meta.file}`, { cache: 'force-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const bytes = new Uint8Array(await res.arrayBuffer());
     const tex = uploadVolumeTexture(gpuRef.device, bytes, meta.vx, meta.vy, meta.vz, meta.id);
@@ -353,7 +353,7 @@ function bindControls(canvas, signal = null, isEmbedded = false) {
   document.getElementById('btn-next')?.addEventListener('click', () => cycleShape(1), opts);
   document.getElementById('btn-seed')?.addEventListener('click', rerollSeed, opts);
   document.getElementById('btn-aa')?.addEventListener('click', () => {
-    state.ssaaSamples = state.ssaaSamples === 4 ? 1 : 4;
+    state.ssaaSamples = state.ssaaSamples === 1 ? 2 : (state.ssaaSamples === 2 ? 4 : 1);
     updateUI();
   }, opts);
   if (!isEmbedded) {
@@ -399,7 +399,7 @@ function bindControls(canvas, signal = null, isEmbedded = false) {
     else if (e.key === 'g' || e.key === 'G') setMode('vol');
     else if (e.key === 'e' || e.key === 'E') setMode('reiter');
     else if (e.key === 'a' || e.key === 'A') {
-      state.ssaaSamples = state.ssaaSamples === 4 ? 1 : 4;
+      state.ssaaSamples = state.ssaaSamples === 1 ? 2 : (state.ssaaSamples === 2 ? 4 : 1);
       updateUI();
     } else if (e.key === 'i' || e.key === 'I') {
       state.showCaption = !state.showCaption;
@@ -597,7 +597,7 @@ export async function mountLab(canvas, host = null) {
   gpuRef = gpu;
   activeDevice = gpu.device;
 
-  const { device, context, format, hdrMode } = gpu;
+  const { device, context, format, hdrMode, hdrCompactFormat } = gpu;
   const statusPill = document.getElementById('status-pill');
 
   device.lost.then((info) => {
@@ -614,15 +614,15 @@ export async function mountLab(canvas, host = null) {
     loadShaderModule(device, './shaders/post_hdr.wgsl'),
   ]);
 
-  const backdrop = createBackdropPipeline(device, sceneFormat, backdropMod);
+  const backdrop = createBackdropPipeline(device, hdrCompactFormat, backdropMod);
   const blit = createBlitPipeline(device, sceneFormat);
-  const neonBackdrop = createNeonBackdropPipeline(device, sceneFormat);
+  const neonBackdrop = createNeonBackdropPipeline(device, hdrCompactFormat);
   const crystal = createCrystalPipeline(device, sceneFormat, crystalMod);
   const volume = createVolumePipeline(device, sceneFormat, volumeMod);
   volPipelineRef = volume;
   const hires = createHiResPipeline(device, sceneFormat, hiresMod);
   hiresPipelineRef = hires;
-  const post = createPostPipeline(device, sceneFormat, format, postMod);
+  const post = createPostPipeline(device, hdrCompactFormat, format, postMod);
   state.reiterGrower = new ReiterGrower(device, reiterMod, 512);
 
   if (state.mode === 'vol' && state.volumes.length > 0) {
@@ -635,6 +635,7 @@ export async function mountLab(canvas, host = null) {
 
   let backdropTarget = null;
   let blitBindGroup = null;
+  let renderedBgKey = '';
   let hdrTarget = null;
   let bloomH = null;
   let bloomV = null;
@@ -712,13 +713,14 @@ export async function mountLab(canvas, host = null) {
       const bloomW = Math.max(1, Math.floor(w / 4));
       const bloomH_ = Math.max(1, Math.floor(h / 4));
       // Half-res bokeh buffer cuts backdrop VRAM and fragment work by 75%.
-      backdropTarget = createHdrTarget(device, bw, bh);
+      backdropTarget = createHdrTarget(device, bw, bh, hdrCompactFormat);
       blitBindGroup = blit.makeBindGroup(backdropTarget.view);
       state.backdropTarget = backdropTarget;
-      hdrTarget = createHdrTarget(device, w, h);
+      hdrTarget = createHdrTarget(device, w, h, sceneFormat);
       // Quarter-res bloom buffers cut post-process bandwidth by ~85%.
-      bloomH = createHdrTarget(device, bloomW, bloomH_);
-      bloomV = createHdrTarget(device, bloomW, bloomH_);
+      bloomH = createHdrTarget(device, bloomW, bloomH_, hdrCompactFormat);
+      bloomV = createHdrTarget(device, bloomW, bloomH_, hdrCompactFormat);
+      renderedBgKey = '';
       postBindGroups = post.makeBindGroups(hdrTarget.view, bloomH.view, bloomV.view);
       // Upload static post uniforms only on resize (not every frame).
       postF32[0] = w;
@@ -950,18 +952,23 @@ export async function mountLab(canvas, host = null) {
     }
 
     const encoder = device.createCommandEncoder();
-    const bgPass = encoder.beginRenderPass({
-      colorAttachments: [{
-        view: backdropTarget.view,
-        clearValue: { r: 0.002, g: 0.003, b: 0.008, a: 1 },
-        loadOp: 'clear',
-        storeOp: 'store',
-      }],
-    });
-    bgPass.setPipeline(activeBg.pipeline);
-    bgPass.setBindGroup(0, activeBg.bindGroup);
-    bgPass.draw(3);
-    bgPass.end();
+    const isStaticStudio = state.studioMode === 1 || state.studioMode === 2;
+    const bgKey = `${state.studioMode}:${backdropTarget.width}x${backdropTarget.height}`;
+    if (!isStaticStudio || renderedBgKey !== bgKey) {
+      const bgPass = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: backdropTarget.view,
+          clearValue: { r: 0.002, g: 0.003, b: 0.008, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        }],
+      });
+      bgPass.setPipeline(activeBg.pipeline);
+      bgPass.setBindGroup(0, activeBg.bindGroup);
+      bgPass.draw(3);
+      bgPass.end();
+      renderedBgKey = bgKey;
+    }
 
     // Bilinear-upsample half-res bokeh into hdrTarget, then draw crystal refracting the clean half-res target.
     const scenePass = encoder.beginRenderPass({
