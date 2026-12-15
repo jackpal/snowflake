@@ -23,7 +23,7 @@ import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=35';
 import { ReiterGrower } from './reiter_grower.js?v=8';
-import { mountLab } from './lab.js?v=57';
+import { mountLab } from './lab.js?v=58';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const MATERIALS = ['Mixed', 'Pure Ice', 'Silver', 'Snow'];
@@ -590,7 +590,11 @@ function updateMusicUI(title = '') {
   const skipBtn = document.getElementById('btn-skip');
   const meta = document.getElementById('track-meta');
   const on = !!state.bells?.playing;
-  if (btn) btn.textContent = on ? '♪ Mute' : '♪ Music';
+  if (btn) {
+    btn.textContent = 'Music';
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', String(on));
+  }
   if (voiceBtn) {
     voiceBtn.style.display = on ? '' : 'none';
     const labels = { xylophone: 'Music Box', bells: 'Bells', organ: 'Organ' };
@@ -650,10 +654,12 @@ function bindUI() {
   const cycleBtn = document.getElementById('btn-cycle');
   if (cycleBtn) {
     cycleBtn.classList.toggle('active', state.autoCycle);
+    cycleBtn.setAttribute('aria-pressed', String(state.autoCycle));
     cycleBtn.addEventListener('click', () => {
       state.autoCycle = !state.autoCycle;
       state.cycleTimer = 0;
       cycleBtn.classList.toggle('active', state.autoCycle);
+      cycleBtn.setAttribute('aria-pressed', String(state.autoCycle));
       saveSettings();
       bumpIdleChrome();
     });
@@ -670,7 +676,7 @@ function bindUI() {
   const modeBtn = document.getElementById('btn-mode');
   if (modeBtn) {
     const inFallback = new URLSearchParams(window.location.search).get('fallback') === '1';
-    modeBtn.textContent = inFallback ? '3D Mode' : '2D Mode';
+    modeBtn.textContent = inFallback ? '3D' : '2D';
     if (!navigator.gpu) {
       modeBtn.style.display = 'none';
     } else {
@@ -682,9 +688,12 @@ function bindUI() {
       });
     }
   }
-  document.getElementById('btn-pause').addEventListener('click', () => {
+  const pauseBtn = document.getElementById('btn-pause');
+  pauseBtn?.addEventListener('click', () => {
     state.paused = !state.paused;
-    document.getElementById('btn-pause').textContent = state.paused ? 'Resume' : 'Pause';
+    pauseBtn.textContent = state.paused ? 'Paused' : 'Pause';
+    pauseBtn.classList.toggle('active', state.paused);
+    pauseBtn.setAttribute('aria-pressed', String(state.paused));
     if (state.paused) {
       if (state.bells?.playing) {
         state.resumeMusicOnUnpause = true;
@@ -802,6 +811,7 @@ async function switchRenderMode(targetMode, reason = '') {
     const myGen = state.renderGen;
     const url = new URL(window.location.href);
     const modeBtn = document.getElementById('btn-mode');
+    const sceneTray = document.getElementById('tray-scene');
     const studioBtn = document.getElementById('btn-studio');
     const matBtn = document.getElementById('btn-material');
     const cycleBtn = document.getElementById('btn-cycle');
@@ -819,7 +829,8 @@ async function switchRenderMode(targetMode, reason = '') {
       url.searchParams.delete('fallback');
       window.history.replaceState(null, '', url.toString());
       if (viewBtn) viewBtn.textContent = '← Screensaver';
-      if (modeBtn) modeBtn.style.visibility = 'hidden';
+      if (modeBtn) modeBtn.style.display = 'none';
+      if (sceneTray) sceneTray.classList.remove('hidden');
       if (studioBtn) {
         studioBtn.style.visibility = '';
         studioBtn.style.display = '';
@@ -830,7 +841,7 @@ async function switchRenderMode(targetMode, reason = '') {
         matBtn.style.display = '';
         matBtn.textContent = MATERIALS[state.materialMode];
       }
-      if (cycleBtn) cycleBtn.style.visibility = 'hidden';
+      if (cycleBtn) cycleBtn.style.display = 'none';
       heroMeta?.classList.add('hidden');
       caption?.classList.remove('hidden');
       labRow?.classList.remove('hidden');
@@ -851,10 +862,8 @@ async function switchRenderMode(targetMode, reason = '') {
       }
       window.history.replaceState(null, '', url.toString());
       if (viewBtn) viewBtn.textContent = 'Optical Lab →';
-      if (modeBtn) { modeBtn.style.visibility = ''; modeBtn.textContent = '3D Mode'; }
-      if (studioBtn) studioBtn.style.visibility = 'hidden';
-      if (matBtn) matBtn.style.visibility = 'hidden';
-      if (cycleBtn) cycleBtn.style.visibility = 'hidden';
+      if (modeBtn) { modeBtn.style.display = ''; modeBtn.textContent = '3D'; }
+      if (sceneTray) sceneTray.classList.add('hidden');
       heroMeta?.classList.remove('hidden');
       caption?.classList.add('hidden');
       labRow?.classList.add('hidden');
@@ -869,7 +878,8 @@ async function switchRenderMode(targetMode, reason = '') {
       url.searchParams.delete('fallback');
       window.history.replaceState(null, '', url.toString());
       if (viewBtn) viewBtn.textContent = 'Optical Lab →';
-      if (modeBtn) { modeBtn.style.visibility = ''; modeBtn.textContent = '2D Mode'; }
+      if (modeBtn) { modeBtn.style.display = ''; modeBtn.textContent = '2D'; }
+      if (sceneTray) sceneTray.classList.remove('hidden');
       if (studioBtn) {
         studioBtn.style.visibility = '';
         studioBtn.style.display = '';
@@ -881,8 +891,9 @@ async function switchRenderMode(targetMode, reason = '') {
         matBtn.textContent = MATERIALS[state.materialMode];
       }
       if (cycleBtn) {
-        cycleBtn.style.visibility = '';
+        cycleBtn.style.display = '';
         cycleBtn.classList.toggle('active', state.autoCycle);
+        cycleBtn.setAttribute('aria-pressed', String(state.autoCycle));
       }
       heroMeta?.classList.remove('hidden');
       caption?.classList.add('hidden');

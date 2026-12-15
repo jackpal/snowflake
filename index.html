@@ -9,11 +9,14 @@
   <style>
     :root {
       --bg: #02040a;
-      --surface: rgba(8, 12, 24, 0.56);
+      --surface: rgba(8, 13, 25, 0.62);
+      --tray-bg: rgba(8, 13, 25, 0.56);
       --border: rgba(255, 255, 255, 0.14);
       --text: rgba(242, 246, 255, 0.94);
-      --muted: rgba(200, 212, 235, 0.64);
+      --muted: rgba(204, 216, 238, 0.68);
       --accent: #7ec8ff;
+      --active-bg: rgba(238, 246, 255, 0.94);
+      --active-ink: #081324;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -30,86 +33,135 @@
       position: fixed; inset: 0; pointer-events: none;
       display: flex; flex-direction: column; justify-content: space-between;
       padding:
-        max(16px, env(safe-area-inset-top))
-        max(20px, env(safe-area-inset-right))
-        max(16px, env(safe-area-inset-bottom))
-        max(20px, env(safe-area-inset-left));
-      transition: opacity 0.65s ease;
+        max(14px, env(safe-area-inset-top))
+        max(16px, env(safe-area-inset-right))
+        max(14px, env(safe-area-inset-bottom))
+        max(16px, env(safe-area-inset-left));
+      transition: opacity 0.55s ease;
     }
     .chrome.idle { opacity: 0; }
-    .chrome.idle .pill { pointer-events: none; }
+    .chrome.idle .pill, .chrome.idle .tray { pointer-events: none; }
     .top {
-      display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
       flex-wrap: wrap;
     }
     .top-right {
-      display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end;
+      display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; justify-content: flex-end;
       margin-left: auto;
     }
     .bottom {
-      display: flex; flex-direction: column; gap: 8px;
+      display: flex; flex-direction: column; gap: 8px; align-items: flex-start;
     }
-    .pills {
-      display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    .dock {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center; max-width: 100%;
     }
-    .pills.lab-row {
-      padding-top: 2px;
+    .tray {
+      pointer-events: auto;
+      display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px;
+      padding: 4px; border-radius: 999px;
+      background: var(--tray-bg);
+      border: 1px solid var(--border);
+      -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+      max-width: 100%;
     }
-    .pills.hidden, .lab-only.hidden, .caption.hidden, .meta.hidden { display: none !important; }
+    .tray.lab-row { border-radius: 18px; }
+    .tray.hidden, .pills.hidden, .lab-only.hidden, .caption.hidden, .meta.hidden { display: none !important; }
     .pill {
       pointer-events: auto;
-      -webkit-appearance: none; appearance: none; border: 1px solid var(--border); border-radius: 999px;
-      padding: 7px 14px; font-size: 12px; font-weight: 500; color: var(--text);
-      text-decoration: none; cursor: pointer; white-space: nowrap; text-align: center;
-      -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); background: var(--surface);
+      -webkit-appearance: none; appearance: none;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      border: 1px solid transparent; border-radius: 999px;
+      padding: 7px 13px; min-height: 34px; font-size: 12.5px; font-weight: 500;
+      color: var(--text); text-decoration: none; cursor: pointer; white-space: nowrap;
+      background: rgba(255, 255, 255, 0.05);
       -webkit-tap-highlight-color: transparent;
-      transition: background 0.15s ease, border-color 0.15s ease;
+      transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.08s ease;
+    }
+    .pill.standalone {
+      background: var(--surface);
+      border-color: var(--border);
+      -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
     }
     @media (hover: hover) {
-      .pill:hover { background: rgba(24, 34, 60, 0.86); border-color: rgba(255, 255, 255, 0.30); }
+      .pill:hover { background: rgba(255, 255, 255, 0.14); }
+      .pill.standalone:hover { background: rgba(24, 34, 60, 0.86); border-color: rgba(255, 255, 255, 0.28); }
+    }
+    .pill:active { transform: scale(0.97); }
+    /* Understated, unmistakable ON/OFF indicator dot for toggle controls. */
+    .pill.toggle::before {
+      content: ''; width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto;
+      background: rgba(255, 255, 255, 0.28);
+      transition: background 0.15s ease, box-shadow 0.15s ease;
     }
     .pill.active {
-      background: rgba(20, 62, 108, 0.88);
-      border-color: rgba(126, 200, 255, 0.90);
-      color: #ffffff;
+      background: var(--active-bg);
+      border-color: rgba(255, 255, 255, 0.95);
+      color: var(--active-ink);
       font-weight: 600;
     }
+    .pill.toggle.active::before {
+      background: #0284c7;
+      box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.22);
+    }
+    #btn-music.active::before {
+      background: #059669;
+      box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.24);
+    }
+    #btn-pause.active::before {
+      background: #d97706;
+      box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.24);
+    }
     /* Fixed min-widths prevent neighboring controls from shifting when labels change. */
-    #btn-view     { min-width: 122px; }
-    #btn-studio   { min-width: 152px; }
-    #btn-material { min-width: 92px; }
-    #btn-cycle    { min-width: 74px; }
-    #btn-mode     { min-width: 82px; }
-    #btn-pause  { min-width: 78px; }
-    #btn-fs     { min-width: 90px; }
-    #btn-music  { min-width: 86px; }
-    #btn-voice  { min-width: 96px; }
-    #btn-aa     { min-width: 68px; }
+    #btn-view     { min-width: 118px; }
+    #btn-studio   { min-width: 146px; }
+    #btn-material { min-width: 84px; }
+    #btn-cycle    { min-width: 78px; }
+    #btn-mode     { min-width: 68px; }
+    #btn-pause    { min-width: 82px; }
+    #btn-fs       { min-width: 86px; }
+    #btn-music    { min-width: 82px; }
+    #btn-voice    { min-width: 92px; }
+    #btn-aa       { min-width: 64px; }
     .meta {
       padding: 6px 12px; border-radius: 999px; font-size: 11.5px; color: var(--muted);
-      -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); background: var(--surface);
-      border: 1px solid rgba(255, 255, 255, 0.08);
+      -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); background: var(--surface);
+      border: 1px solid rgba(255, 255, 255, 0.10);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
-    #status-pill { min-width: 185px; text-align: center; }
+    .tray .meta {
+      background: transparent; border: none; -webkit-backdrop-filter: none; backdrop-filter: none;
+      padding: 4px 10px 4px 6px;
+    }
+    #hero-meta { max-width: min(360px, 54vw); overflow: hidden; text-overflow: ellipsis; }
+    #status-pill { text-align: center; }
     #track-meta {
-      max-width: min(260px, 60vw); overflow: hidden; text-overflow: ellipsis;
+      max-width: min(220px, 48vw); overflow: hidden; text-overflow: ellipsis;
     }
     .caption {
       max-width: 380px; padding: 10px 14px; border-radius: 14px;
-      -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); background: var(--surface);
-      border: 1px solid rgba(255, 255, 255, 0.10);
+      -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); background: var(--surface);
+      border: 1px solid rgba(255, 255, 255, 0.12);
     }
     .caption .code { font-size: 11px; color: var(--accent); letter-spacing: 0.03em; margin-bottom: 2px; }
     .caption h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
     .caption p { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
     .kbd-hint { display: inline-block; align-self: flex-start; white-space: normal; }
     @media (max-width: 640px) {
-      .pill { padding: 8px 12px; font-size: 12px; }
-      .meta { font-size: 10.5px; padding: 5px 10px; }
-      #btn-studio { min-width: 132px; }
-      #status-pill { min-width: 0; }
+      .chrome {
+        padding:
+          max(10px, env(safe-area-inset-top))
+          max(12px, env(safe-area-inset-right))
+          max(12px, env(safe-area-inset-bottom))
+          max(12px, env(safe-area-inset-left));
+      }
+      .top { flex-wrap: nowrap; align-items: center; }
+      #hero-meta { max-width: 44vw; font-size: 11px; }
+      #status-pill { display: none; }
+      .tray { border-radius: 18px; width: fit-content; }
+      .pill { min-height: 38px; padding: 8px 12px; font-size: 12.5px; }
+      #btn-view { min-width: 104px; padding: 8px 11px; font-size: 12px; }
+      #btn-studio { min-width: 128px; }
       .kbd-hint { display: none; }
       .caption { max-width: 100%; }
     }
@@ -139,26 +191,13 @@
       </div>
       <div class="top-right">
         <span id="status-pill" class="meta">Initializing WebGPU…</span>
-        <button id="btn-view" class="pill" title="Switch between Screensaver and Optical Lab (L)">Optical Lab →</button>
+        <button id="btn-view" class="pill standalone" title="Switch between Screensaver and Optical Lab (L)">Optical Lab →</button>
       </div>
     </div>
 
     <div class="bottom">
-      <!-- Row 1: stationary shared controls first, conditional music controls strictly trailing -->
-      <div class="pills">
-        <button id="btn-studio" class="pill" title="Cycle lighting studio (M)">Christmas Tree</button>
-        <button id="btn-material" class="pill" title="Cycle snowflake material: Mixed / Pure Ice / Silver / Snow (C)">Mixed</button>
-        <button id="btn-cycle" class="pill" title="Auto-cycle studios and materials every 25 s (T)">Cycle</button>
-        <button id="btn-mode" class="pill" title="Toggle 2D Canvas fallback mode (2)">2D Mode</button>
-        <button id="btn-pause" class="pill" title="Pause drift (Space)">Pause</button>
-        <button id="btn-fs" class="pill" title="Fullscreen (F)">Fullscreen</button>
-        <button id="btn-music" class="pill" title="Play synthesized Christmas carols (U)">♪ Music</button>
-        <button id="btn-voice" class="pill" style="display:none" title="Cycle instrument: Music Box / Bells / Organ (V)">Music Box</button>
-        <button id="btn-skip" class="pill" style="display:none" title="Skip to next carol (N)">♪ Next</button>
-        <span id="track-meta" class="meta" style="display:none"></span>
-      </div>
-      <!-- Row 2: Optical Lab-only controls on their own row so Row 1 never shifts -->
-      <div id="lab-row" class="pills lab-row hidden">
+      <!-- Optical Lab-only controls sit on their own tray directly above the main dock -->
+      <div id="lab-row" class="tray lab-row hidden">
         <button id="btn-mode-showcase" class="pill active" title="Endless shuffled showcase (S)">Showcase</button>
         <button id="btn-mode-hires" class="pill" title="512×512 HD beveled crystals (X)">Hi-Res</button>
         <button id="btn-mode-dna" class="pill" title="Parametric 3D DNA — infinite unique seeds (D)">DNA</button>
@@ -167,14 +206,37 @@
         <button id="btn-prev" class="pill" title="Previous 3D crystal (←)">‹ Prev</button>
         <button id="btn-next" class="pill" title="Next 3D crystal (→)">Next ›</button>
         <button id="btn-aa" class="pill" title="Cycle supersampling quality (A)">AA 1×</button>
-        <button id="btn-auto" class="pill active" title="Auto-advance every 18 s">Auto</button>
+        <button id="btn-auto" class="pill toggle active" aria-pressed="true" title="Auto-advance every 18 s">Auto</button>
         <button id="btn-seed" class="pill" title="Roll a fresh unique 3D crystal seed (R)">↻ New Seed</button>
       </div>
+
+      <!-- Main bottom dock: cleanly grouped frosted trays for Scene, Audio, and Playback -->
+      <div class="dock">
+        <div id="tray-scene" class="tray">
+          <button id="btn-studio" class="pill" title="Cycle lighting studio (M)">Christmas Tree</button>
+          <button id="btn-material" class="pill" title="Cycle snowflake material: Mixed / Pure Ice / Silver / Snow (C)">Mixed</button>
+          <button id="btn-cycle" class="pill toggle" aria-pressed="false" title="Auto-cycle studios and materials every 25 s (T)">Cycle</button>
+        </div>
+
+        <div id="tray-audio" class="tray">
+          <button id="btn-music" class="pill toggle" aria-pressed="false" title="Play synthesized Christmas carols (U)">Music</button>
+          <button id="btn-voice" class="pill" style="display:none" title="Cycle instrument: Music Box / Bells / Organ (V)">Music Box</button>
+          <button id="btn-skip" class="pill" style="display:none" title="Skip to next carol (N)">Next ›</button>
+          <span id="track-meta" class="meta" style="display:none"></span>
+        </div>
+
+        <div id="tray-playback" class="tray">
+          <button id="btn-pause" class="pill toggle" aria-pressed="false" title="Pause drift (Space)">Pause</button>
+          <button id="btn-mode" class="pill" title="Toggle 2D Canvas fallback mode (2)">2D</button>
+          <button id="btn-fs" class="pill" title="Fullscreen (F)">Fullscreen</button>
+        </div>
+      </div>
+
       <div id="kbd-hint" class="meta kbd-hint">Move mouse for controls · M studio · C material · T cycle · L lab · 2 2D/3D · U music · V voice · N next · Space pause · F fullscreen · H hide UI</div>
     </div>
   </div>
 
   <script>window.__SNOWFLAKE_UNIFIED_SPA__ = true;</script>
-  <script type="module" src="./ambient.js?v=78"></script>
+  <script type="module" src="./ambient.js?v=79"></script>
 </body>
 </html>

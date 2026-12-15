@@ -87,9 +87,12 @@ function updateUI() {
   document.getElementById('btn-mode-dna')?.classList.toggle('active', isDna);
   document.getElementById('btn-mode-vol')?.classList.toggle('active', isVol);
   document.getElementById('btn-mode-reiter')?.classList.toggle('active', isReiter);
-  document.getElementById('btn-auto')?.classList.toggle('active', state.autoAdvance);
   const autoBtn = document.getElementById('btn-auto');
-  if (autoBtn) autoBtn.style.display = isShow ? '' : 'none';
+  if (autoBtn) {
+    autoBtn.classList.toggle('active', state.autoAdvance);
+    autoBtn.setAttribute('aria-pressed', String(state.autoAdvance));
+    autoBtn.style.display = isShow ? '' : 'none';
+  }
   const seedBtn = document.getElementById('btn-seed');
   if (seedBtn) seedBtn.style.display = (eng === 'dna' || eng === 'reiter') ? '' : 'none';
 
