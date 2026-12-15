@@ -107,6 +107,10 @@ export class BellsPlayer {
 
   _startTrack(now) {
     const carol = this._currentCarol();
+    const melodyBeats = (carol.melody || []).reduce((acc, [, b]) => acc + b, 0);
+    const bassBeats = Array.isArray(carol.bass) ? carol.bass.reduce((acc, [, b]) => acc + b, 0) : 0;
+    this.trackStartTime = now + 0.15;
+    this.trackTotalBeats = Math.max(1, melodyBeats, bassBeats);
     this.melodyIdx = 0;
     this.melodyBeatPos = 0;
     this.bassIdx = 0;
@@ -454,6 +458,17 @@ export class BellsPlayer {
 
   currentTitle() {
     return this.playing ? this._currentCarol().title : '';
+  }
+
+  progress() {
+    if (!this.playing || !this.ctx) return 0;
+    if (this.intermissionUntil > 0) return 1;
+    const carol = this._currentCarol();
+    if (!carol) return 0;
+    const tempoScale = this.voice === 'xylophone' ? 1.05 : (this.voice === 'organ' ? 0.94 : 0.88);
+    const totalSec = Math.max(0.5, (this.trackTotalBeats || 1) * (60 / (carol.bpm * tempoScale)));
+    const elapsed = Math.max(0, this.ctx.currentTime - (this.trackStartTime || this.ctx.currentTime));
+    return Math.min(1, elapsed / totalSec);
   }
 
   _ensureTingCtx() {

@@ -67,6 +67,7 @@
     .tray.lab-row { border-radius: 18px; }
     .tray.hidden, .pills.hidden, .lab-only.hidden, .caption.hidden, .meta.hidden { display: none !important; }
     .pill {
+      position: relative;
       pointer-events: auto;
       -webkit-appearance: none; appearance: none;
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -111,15 +112,29 @@
       background: #d97706;
       box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.24);
     }
+    /* Unobtrusive 2px perimeter progress rim on active Cycle and Music buttons. */
+    .pill.progress-rim.active::after {
+      content: '';
+      position: absolute;
+      inset: -1px;
+      border-radius: 999px;
+      padding: 2px;
+      background: conic-gradient(from 0deg, var(--rim-color, #0284c7) calc(var(--progress, 0) * 100%), transparent 0);
+      -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+      -webkit-mask-composite: xor;
+      mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+      mask-composite: exclude;
+      pointer-events: none;
+    }
     /* Fixed min-widths prevent neighboring controls from shifting when labels change. */
     #btn-view     { min-width: 118px; }
     #btn-studio   { min-width: 146px; }
     #btn-material { min-width: 84px; }
-    #btn-cycle    { min-width: 78px; }
+    #btn-cycle    { --rim-color: #0284c7; min-width: 108px; }
     #btn-mode     { min-width: 68px; }
     #btn-pause    { min-width: 82px; }
     #btn-fs       { min-width: 86px; }
-    #btn-music    { min-width: 82px; }
+    #btn-music    { --rim-color: #059669; min-width: 82px; }
     #btn-voice    { min-width: 92px; }
     #btn-aa       { min-width: 64px; }
     .meta {
@@ -215,11 +230,11 @@
         <div id="tray-scene" class="tray">
           <button id="btn-studio" class="pill" title="Cycle lighting studio (M)">Christmas Tree</button>
           <button id="btn-material" class="pill" title="Cycle snowflake material: Mixed / Pure Ice / Silver / Snow (C)">Mixed</button>
-          <button id="btn-cycle" class="pill toggle" aria-pressed="false" title="Auto-cycle studios and materials every 25 s (T)">Cycle</button>
+          <button id="btn-cycle" class="pill toggle progress-rim active" aria-pressed="true" title="Auto-cycle: Off / Backdrop / Style / Both every 25 s (T)">Cycle: BG</button>
         </div>
 
         <div id="tray-audio" class="tray">
-          <button id="btn-music" class="pill toggle" aria-pressed="false" title="Play synthesized Christmas carols (U)">Music</button>
+          <button id="btn-music" class="pill toggle progress-rim" aria-pressed="false" title="Play synthesized Christmas carols (U)">Music</button>
           <button id="btn-voice" class="pill" style="display:none" title="Cycle instrument: Music Box / Bells / Organ (V)">Music Box</button>
           <button id="btn-skip" class="pill" style="display:none" title="Skip to next carol (N)">Next ›</button>
           <span id="track-meta" class="meta" style="display:none"></span>
@@ -237,6 +252,6 @@
   </div>
 
   <script>window.__SNOWFLAKE_UNIFIED_SPA__ = true;</script>
-  <script type="module" src="./ambient.js?v=80"></script>
+  <script type="module" src="./ambient.js?v=81"></script>
 </body>
 </html>

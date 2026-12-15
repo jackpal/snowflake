@@ -21,13 +21,16 @@ import {
 } from './gpu.js?v=35';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
-import { BellsPlayer } from './core/bells_synth.js?v=35';
+import { BellsPlayer } from './core/bells_synth.js?v=36';
 import { ReiterGrower } from './reiter_grower.js?v=8';
 import { mountLab } from './lab.js?v=59';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const MATERIALS = ['Mixed', 'Pure Ice', 'Silver', 'Snow'];
 const MATERIAL_KEYS = ['mixed', 'ice', 'silver', 'snow'];
+const CYCLE_MODES = ['off', 'backdrop', 'material', 'both'];
+const CYCLE_LABELS = { off: 'Cycle', backdrop: 'Cycle: BG', material: 'Cycle: Style', both: 'Cycle: Both' };
+const CYCLE_INTERVAL_SEC = 25.0;
 const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.
 const SETTINGS_KEY = 'snowflake.screensaver.settings.v1';
 
@@ -45,7 +48,7 @@ function saveSettings() {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       studioMode: state.studioMode,
       materialKey: MATERIAL_KEYS[state.materialMode] || 'mixed',
-      autoCycle: state.autoCycle,
+      cycleMode: state.cycleMode,
       renderMode: state.activeMode,
       musicVoice: state.bells?.voice || state.savedVoice || 'xylophone',
     }));
@@ -61,7 +64,9 @@ const state = {
   materialMode: MATERIAL_KEYS.includes(initialSettings.materialKey)
     ? MATERIAL_KEYS.indexOf(initialSettings.materialKey)
     : 0, // Default: Mixed (Pure Ice + Silver + Matte Snow together)
-  autoCycle: Boolean(initialSettings.autoCycle),
+  cycleMode: CYCLE_MODES.includes(initialSettings.cycleMode)
+    ? initialSettings.cycleMode
+    : (initialSettings.autoCycle === true ? 'both' : 'backdrop'), // Default: cycle backdrop while keeping Mixed rendering
   cycleTimer: 0,
   savedVoice: ['xylophone', 'bells', 'organ'].includes(initialSettings.musicVoice)
     ? initialSettings.musicVoice
@@ -531,10 +536,40 @@ function showFallback(msg) {
   document.getElementById('chrome').style.display = 'none';
 }
 
+function updateCycleUI() {
+  const cycleBtn = document.getElementById('btn-cycle');
+  if (!cycleBtn) return;
+  const active = state.cycleMode !== 'off';
+  cycleBtn.textContent = CYCLE_LABELS[state.cycleMode] || 'Cycle';
+  cycleBtn.classList.toggle('active', active);
+  cycleBtn.setAttribute('aria-pressed', String(active));
+  if (!active) cycleBtn.style.setProperty('--progress', '0');
+}
+
+let lastRimUpdateMs = 0;
+function updateProgressRims(force = false) {
+  const chrome = document.getElementById('chrome');
+  if (!force && (!chrome || chrome.classList.contains('idle'))) return;
+  const now = performance.now();
+  if (!force && now - lastRimUpdateMs < 90) return;
+  lastRimUpdateMs = now;
+  const cycleBtn = document.getElementById('btn-cycle');
+  if (cycleBtn) {
+    const p = state.cycleMode !== 'off' ? Math.max(0, Math.min(1, state.cycleTimer / CYCLE_INTERVAL_SEC)) : 0;
+    cycleBtn.style.setProperty('--progress', p.toFixed(4));
+  }
+  const musicBtn = document.getElementById('btn-music');
+  if (musicBtn) {
+    const p = state.bells?.playing ? state.bells.progress() : 0;
+    musicBtn.style.setProperty('--progress', p.toFixed(4));
+  }
+}
+
 function bumpIdleChrome() {
   const chrome = document.getElementById('chrome');
   if (!chrome || state.uiHidden) return;
   chrome.classList.remove('idle');
+  updateProgressRims(true);
   clearTimeout(state.idleTimer);
   state.idleTimer = setTimeout(() => {
     if (!state.uiHidden) chrome.classList.add('idle');
@@ -648,13 +683,13 @@ function bindUI() {
   }
   const cycleBtn = document.getElementById('btn-cycle');
   if (cycleBtn) {
-    cycleBtn.classList.toggle('active', state.autoCycle);
-    cycleBtn.setAttribute('aria-pressed', String(state.autoCycle));
+    updateCycleUI();
     cycleBtn.addEventListener('click', () => {
-      state.autoCycle = !state.autoCycle;
+      const idx = CYCLE_MODES.indexOf(state.cycleMode);
+      state.cycleMode = CYCLE_MODES[(idx + 1) % CYCLE_MODES.length];
       state.cycleTimer = 0;
-      cycleBtn.classList.toggle('active', state.autoCycle);
-      cycleBtn.setAttribute('aria-pressed', String(state.autoCycle));
+      updateCycleUI();
+      updateProgressRims(true);
       saveSettings();
       bumpIdleChrome();
     });
@@ -754,6 +789,9 @@ function bindUI() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') requestWakeLock();
   });
+  setInterval(() => {
+    if (state.activeView === 'lab' && state.bells?.playing) updateProgressRims();
+  }, 180);
   bumpIdleChrome();
 }
 
@@ -1294,6 +1332,7 @@ function startFallback2D(canvas, reason, myGen) {
       drawFlake(f, w, h, state.bellPulse);
     }
 
+    updateProgressRims();
     state.rafId = requestAnimationFrame(render2D);
   }
   state.rafId = requestAnimationFrame(render2D);
@@ -1656,18 +1695,22 @@ async function startWebGPU3D(canvas, myGen) {
 
     if (!state.paused) {
       state.elapsed += dt;
-      // Optional Auto-Cycle mode: rotates through studios and materials every 25 s.
-      if (state.autoCycle) {
+      // Auto-Cycle mode: rotates backdrop, rendering style, or both every 25 s.
+      if (state.cycleMode !== 'off') {
         state.cycleTimer += dt;
-        if (state.cycleTimer >= 25.0) {
+        if (state.cycleTimer >= CYCLE_INTERVAL_SEC) {
           state.cycleTimer = 0;
-          state.studioMode = (state.studioMode + 1) % STUDIOS.length;
-          state.materialMode = (state.materialMode + 1) % MATERIALS.length;
-          if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
-          const sBtn = document.getElementById('btn-studio');
-          if (sBtn) sBtn.textContent = STUDIOS[state.studioMode];
-          const mBtn = document.getElementById('btn-material');
-          if (mBtn) mBtn.textContent = MATERIALS[state.materialMode];
+          if (state.cycleMode === 'backdrop' || state.cycleMode === 'both') {
+            state.studioMode = (state.studioMode + 1) % STUDIOS.length;
+            if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
+            const sBtn = document.getElementById('btn-studio');
+            if (sBtn) sBtn.textContent = STUDIOS[state.studioMode];
+          }
+          if (state.cycleMode === 'material' || state.cycleMode === 'both') {
+            state.materialMode = (state.materialMode + 1) % MATERIALS.length;
+            const mBtn = document.getElementById('btn-material');
+            if (mBtn) mBtn.textContent = MATERIALS[state.materialMode];
+          }
           state.dirty = true;
         }
       }
@@ -1939,6 +1982,7 @@ async function startWebGPU3D(canvas, myGen) {
     postPass.end();
 
     device.queue.submit([encoder.finish()]);
+    updateProgressRims();
 
     fpsAcc += rawDt;
     teleAcc += rawDt;
