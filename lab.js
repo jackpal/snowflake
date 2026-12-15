@@ -18,12 +18,13 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=31';
+} from './gpu.js?v=32';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
-import { ReiterGrower } from './reiter_grower.js?v=7';
+import { ReiterGrower } from './reiter_grower.js?v=8';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
+const MATERIALS = ['Pure Ice', 'Silver', 'Snow'];
 const TARGET_FPS = 30; // Locked at 30 Hz across desktop and iOS for cool, steady rendering.
 
 const INITIAL_QUAT = quatNormalize(
@@ -50,6 +51,7 @@ const state = {
   lastHiResMeta: null,
   lastHiResGpu: null,
   studioMode: 0,
+  materialMode: 0, // 0=Pure Ice, 1=Silver Metal, 2=Matte Snow
   ssaaSamples: (window.devicePixelRatio || 1) >= 1.5 ? 1 : 4,
   paused: false,
   uiHidden: false,
@@ -489,6 +491,7 @@ export async function mountLab(canvas, host = null) {
 
   if (host) {
     state.studioMode = host.getStudioMode();
+    state.materialMode = host.getMaterialMode ? host.getMaterialMode() : 0;
     state.paused = host.getPaused();
     if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
   }
@@ -707,6 +710,16 @@ export async function mountLab(canvas, host = null) {
       bloomH = createHdrTarget(device, bloomW, bloomH_);
       bloomV = createHdrTarget(device, bloomW, bloomH_);
       postBindGroups = post.makeBindGroups(hdrTarget.view, bloomH.view, bloomV.view);
+      // Upload static post uniforms only on resize (not every frame).
+      postF32[0] = w;
+      postF32[1] = h;
+      postF32[2] = hdrMode === 1 ? 1.15 : 0.68;
+      postU32[3] = hdrMode;
+      postF32[4] = 0.54;
+      postF32[5] = 0.80;
+      postF32[6] = 2.0;
+      postF32[7] = 0;
+      device.queue.writeBuffer(post.uniformBuffer, 0, postData);
       for (const entry of state.hiresCache.values()) {
         if (entry?.view) {
           entry.bindGroup = hires.makeBindGroup(entry.view, backdropTarget.view);
@@ -873,8 +886,8 @@ export async function mountLab(canvas, host = null) {
       hiresF32[15] = 0;
       hiresF32[16] = 0; // offset_ndc.x
       hiresF32[17] = 0; // offset_ndc.y
-      hiresF32[18] = 0;
-      hiresF32[19] = 0;
+      hiresU32[18] = state.materialMode;
+      hiresF32[19] = activeHiResMeta.sdf_scale || 0.21875;
       device.queue.writeBuffer(hires.uniformBuffer, 0, hiresData);
     } else if (activeVolGpu && activeVolMeta) {
       volumeF32[0] = canvas.width;
@@ -922,19 +935,9 @@ export async function mountLab(canvas, host = null) {
       crystalF32[24] = 0; // offset_ndc.x
       crystalF32[25] = 0; // offset_ndc.y
       crystalF32[26] = 1.0; // depth_fade
-      crystalF32[27] = 0;
+      crystalU32[27] = state.materialMode;
       device.queue.writeBuffer(crystal.uniformBuffer, 0, crystalData);
     }
-
-    postF32[0] = canvas.width;
-    postF32[1] = canvas.height;
-    postF32[2] = hdrMode === 1 ? 1.15 : 0.65;
-    postU32[3] = hdrMode;
-    postF32[4] = 0.42;
-    postF32[5] = 0.95;
-    postF32[6] = 2.0;
-    postF32[7] = 0;
-    device.queue.writeBuffer(post.uniformBuffer, 0, postData);
 
     const encoder = device.createCommandEncoder();
     const bgPass = encoder.beginRenderPass({
@@ -1037,6 +1040,10 @@ export async function mountLab(canvas, host = null) {
     setStudioMode(mode) {
       state.studioMode = mode;
       if (mode === 4) state.neonEnterTime = state.elapsed;
+      updateUI();
+    },
+    setMaterialMode(mode) {
+      state.materialMode = mode;
       updateUI();
     },
     setPaused(p) {

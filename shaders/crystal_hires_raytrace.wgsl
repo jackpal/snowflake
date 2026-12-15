@@ -18,7 +18,8 @@ struct HiResUniforms {
   light_dir: vec3<f32>,
   bell_pulse: f32, // 0..1 subtle glint pulse synced to synthesized bell strikes
   offset_ndc: vec2<f32>,
-  pad2: vec2<f32>,
+  material_mode: u32, // 0=Pure Ice, 1=Silver Metal, 2=Matte Snow
+  sdf_scale: f32,     // world-space SDF range (0.21875 for 512 atlas, 28/gridSize for Reiter)
 };
 
 @group(0) @binding(0) var<uniform> u: HiResUniforms;
@@ -52,10 +53,11 @@ const SDF_SCALE_WORLD: f32 = 0.21875; // 2 * 28 px / 512 px * 2.0 world width
 // Returns (signed_distance, cavity_mask, growth_age)
 fn sample_hd(p: vec3<f32>) -> vec3<f32> {
   let hz_max = max(u.max_half_z, 0.04);
+  let sdf_s = select(u.sdf_scale, SDF_SCALE_WORLD, u.sdf_scale <= 0.001);
   let uv = clamp(p.xy * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
   let tex = textureSampleLevel(hd_tex, hd_samp, uv, 0.0);
 
-  let d_xy = (0.5 - tex.r) * SDF_SCALE_WORLD;
+  let d_xy = (0.5 - tex.r) * sdf_s;
   let local_h = tex.g * hz_max;
   let d_z = abs(p.z) - max(local_h, 0.008);
 
@@ -108,6 +110,19 @@ fn calc_soft_shadow(p: vec3<f32>, l_dir: vec3<f32>) -> f32 {
     sh = min(sh, clamp(sd / (t * 0.42), 0.34, 1.0));
   }
   return sh;
+}
+
+// Deterministic object-space micro-facet glint ("diamond dust" sparkle anchored to crystal p).
+fn snow_sparkle(p: vec3<f32>, n: vec3<f32>, view_dir: vec3<f32>, light_dir: vec3<f32>, density: f32) -> f32 {
+  let cell = floor(p * density);
+  let h1 = fract(sin(dot(cell, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+  let h2 = fract(sin(dot(cell, vec3<f32>(269.5, 183.3, 246.1))) * 43758.5453);
+  let h3 = fract(sin(dot(cell, vec3<f32>(113.5, 271.9, 124.6))) * 43758.5453);
+  // Perturb local facet normal slightly per crystal grain so glints flash as the flake rotates.
+  let jitter_n = normalize(n + (vec3<f32>(h1, h2, h3) * 2.0 - 1.0) * 0.42);
+  let half_v = normalize(light_dir + view_dir);
+  let ndh = max(dot(jitter_n, half_v), 0.0);
+  return pow(ndh, 96.0) * step(0.62, h3);
 }
 
 fn fresnel_schlick(cos_theta: f32, n1: f32, n2: f32) -> f32 {
@@ -336,12 +351,53 @@ fn trace_hd_ray(
     let cos_i = clamp(dot(-dir, n), 0.0, 1.0);
     max_slope = max(max_slope, 1.0 - cos_i);
     let edge_var = 0.065 + 0.22 * pow(1.0 - cos_i, 2.0) + f32(bounce) * 0.05;
+    let r_dir = reflect(dir, n);
+
+    // Material Mode 1: Opaque Silvery Metal (polished chrome + satin sheen + crevice AO + bling glints)
+    if (u.material_mode == 1u) {
+      let ao = calc_ao(p, n);
+      let sh = calc_soft_shadow(p + n * 0.006, u.light_dir);
+      let pulse = 1.0 + u.bell_pulse * 0.45;
+      let env_sharp = eval_environment(r_dir, u.studio_mode, edge_var * 0.65);
+      let env_satin = eval_environment(r_dir, u.studio_mode, edge_var + 0.28);
+      let f0 = vec3<f32>(0.90, 0.94, 0.99);
+      let x = clamp(1.0 - cos_i, 0.0, 1.0);
+      let x5 = x * x * x * x * x;
+      let fresnel = f0 + (vec3<f32>(1.0) - f0) * x5;
+      let gi_sky = mix(vec3<f32>(0.10, 0.14, 0.22), vec3<f32>(0.42, 0.48, 0.58), n.y * 0.5 + 0.5);
+      let rim = pow(1.0 - cos_i, 3.0) * vec3<f32>(1.4, 1.55, 1.8) * ao;
+      let spk = snow_sparkle(p, n, -dir, u.light_dir, 46.0) * vec3<f32>(5.5, 5.8, 6.4) * sh * pulse;
+      let col = (fresnel * (env_sharp * 0.68 + env_satin * 0.36) * mix(0.45, 1.0, sh) + gi_sky * 0.55) * ao + rim * 0.42 + spk;
+      return vec4<f32>(col, 1.0);
+    }
+
+    // Material Mode 2: Opaque Matte White Powdered Snow in Bright Sunlight (GI + soft self-shadowing + diamond dust)
+    if (u.material_mode == 2u) {
+      let ao = calc_ao(p, n);
+      let sh = calc_soft_shadow(p + n * 0.006, u.light_dir);
+      let ndl_raw = dot(n, u.light_dir);
+      // Soft wrap-diffuse + warm sunlit key + cool sky-blue hemisphere GI in shadowed valleys.
+      let wrap_diff = clamp((ndl_raw + 0.24) / 1.24, 0.0, 1.0);
+      let sun_col = select(vec3<f32>(1.72, 1.66, 1.56), vec3<f32>(1.45, 1.52, 1.60), u.studio_mode == 2u);
+      let sky_gi = mix(vec3<f32>(0.16, 0.25, 0.44), vec3<f32>(0.44, 0.60, 0.88), n.y * 0.5 + 0.5);
+      // Subtle 1-bounce warm snow-to-snow GI inside crevices + studio ambient tint.
+      let bounce_gi = vec3<f32>(0.22, 0.24, 0.28) * (1.0 - ao) * (0.35 + 0.65 * wrap_diff);
+      let studio_tint = select(vec3<f32>(0.0), eval_environment(n, u.studio_mode, 0.55) * 0.055, u.studio_mode == 3u || u.studio_mode == 4u);
+      // Backlit powdery subsurface rim glow on thin crystal edges.
+      let sss_rim = pow(1.0 - cos_i, 2.4) * (0.28 + 0.55 * max(0.0, dot(-dir, -u.light_dir) * 0.5 + 0.5)) * vec3<f32>(0.95, 0.98, 1.08);
+      // Sunlit diamond-dust ice-grain sparkles anchored to the crystal surface.
+      let pulse = 1.0 + u.bell_pulse * 0.40;
+      let spk = snow_sparkle(p, n, -dir, u.light_dir, 58.0) * vec3<f32>(6.8, 7.2, 8.2) * (0.35 + 0.65 * sh) * pulse;
+      let albedo = vec3<f32>(0.94, 0.97, 1.00);
+      let direct = albedo * sun_col * wrap_diff * mix(0.26, 1.0, sh) * mix(0.62, 1.0, ao);
+      let indirect = albedo * (sky_gi * ao + bounce_gi + studio_tint);
+      return vec4<f32>(direct + indirect + sss_rim * 0.36 + spk, 1.0);
+    }
 
     let n1 = select(1.0, N_GREEN, inside);
     let n2 = select(N_GREEN, 1.0, inside);
     let eta = n1 / n2;
     let f_refl = fresnel_schlick(cos_i, n1, n2);
-    let r_dir = reflect(dir, n);
 
     // Sinc-damped thin-film interference along internal growth-ring seams & cavities
     if (cav_mask > 0.08 && u.studio_mode != 2u) {
@@ -361,8 +417,11 @@ fn trace_hd_ray(
       shade_mul = crevice_tint * shadow_tint;
       // Gently attenuate transmitted light inside shadowed/occluded valleys for sculptural 3D depth
       throughput = throughput * mix(vec3<f32>(0.62, 0.74, 0.92), vec3<f32>(1.0), ao) * mix(0.72, 1.0, sh);
+      // Subtle diamond-facet sparkle on sunlit pure ice edges for extra jewel-like bling.
+      let ice_spk = snow_sparkle(p, n, -dir, u.light_dir, 42.0) * vec3<f32>(4.2, 4.6, 5.4) * sh * (1.0 + u.bell_pulse * 0.55);
+      accum = accum + throughput * ice_spk;
     }
-    accum = accum + throughput * refl_env * (f_refl * select(1.25, 0.85, inside)) * shade_mul;
+    accum = accum + throughput * refl_env * (f_refl * select(1.38, 0.90, inside)) * shade_mul;
 
     let sin2_t = eta * eta * max(0.0, 1.0 - cos_i * cos_i);
     let tir_blend = smoothstep(0.955, 1.005, sin2_t);
@@ -404,8 +463,8 @@ fn trace_hd_ray(
     return vec4<f32>(vec3<f32>(out_val), clamp(0.28 + edge * 0.72 + refract_bend * 0.25, 0.0, 1.0));
   }
   let lum = max(accum.r, max(accum.g, accum.b));
-  // Higher alpha where light bends lets refracted bokeh cleanly replace the undistorted backdrop.
-  let alpha = clamp(0.22 + refract_bend * 0.58 + tir_hits * 0.32 + pow(max_slope, 1.7) * 0.45 + lum * 0.24, 0.0, 1.0);
+  // Richer presence on pure ice so snowflakes stand out boldly over glowing backdrops.
+  let alpha = clamp(0.32 + refract_bend * 0.58 + tir_hits * 0.34 + pow(max_slope, 1.5) * 0.48 + lum * 0.28, 0.0, 1.0);
   return vec4<f32>(accum, alpha);
 }
 

@@ -18,14 +18,15 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=31';
+} from './gpu.js?v=32';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=35';
-import { ReiterGrower } from './reiter_grower.js?v=7';
-import { mountLab } from './lab.js?v=54';
+import { ReiterGrower } from './reiter_grower.js?v=8';
+import { mountLab } from './lab.js?v=55';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
+const MATERIALS = ['Pure Ice', 'Silver', 'Snow'];
 const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.
 const SETTINGS_KEY = 'snowflake.screensaver.settings.v1';
 
@@ -42,6 +43,7 @@ function saveSettings() {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       studioMode: state.studioMode,
+      materialMode: state.materialMode,
       renderMode: state.activeMode,
       musicVoice: state.bells?.voice || state.savedVoice || 'xylophone',
     }));
@@ -54,6 +56,9 @@ const state = {
   studioMode: Number.isInteger(initialSettings.studioMode) && initialSettings.studioMode >= 0 && initialSettings.studioMode < STUDIOS.length
     ? initialSettings.studioMode
     : 3, // Default: Christmas Tree W-garland bokeh
+  materialMode: Number.isInteger(initialSettings.materialMode) && initialSettings.materialMode >= 0 && initialSettings.materialMode < MATERIALS.length
+    ? initialSettings.materialMode
+    : 0, // Default: Pure Ice (upgraded)
   savedVoice: ['xylophone', 'bells', 'organ'].includes(initialSettings.musicVoice)
     ? initialSettings.musicVoice
     : 'xylophone',
@@ -617,6 +622,18 @@ function bindUI() {
     saveSettings();
     bumpIdleChrome();
   });
+  const matBtn = document.getElementById('btn-material');
+  if (matBtn) {
+    matBtn.textContent = MATERIALS[state.materialMode];
+    matBtn.addEventListener('click', () => {
+      state.materialMode = (state.materialMode + 1) % MATERIALS.length;
+      matBtn.textContent = MATERIALS[state.materialMode];
+      state.labHandle?.setMaterialMode(state.materialMode);
+      state.dirty = true;
+      saveSettings();
+      bumpIdleChrome();
+    });
+  }
   const viewBtn = document.getElementById('btn-view');
   if (viewBtn && !navigator.gpu) {
     viewBtn.style.display = 'none';
@@ -691,6 +708,7 @@ function bindUI() {
   state.flakes2D = [];
   window.addEventListener('keydown', (e) => {
     if (e.key === 'm' || e.key === 'M') document.getElementById('btn-studio').click();
+    else if (e.key === 'c' || e.key === 'C') document.getElementById('btn-material')?.click();
     else if (e.key === 'u' || e.key === 'U') document.getElementById('btn-music').click();
     else if (e.key === 'v' || e.key === 'V') document.getElementById('btn-voice')?.click();
     else if (e.key === 'n' || e.key === 'N') document.getElementById('btn-skip').click();
@@ -760,6 +778,7 @@ async function switchRenderMode(targetMode, reason = '') {
     const url = new URL(window.location.href);
     const modeBtn = document.getElementById('btn-mode');
     const studioBtn = document.getElementById('btn-studio');
+    const matBtn = document.getElementById('btn-material');
     const viewBtn = document.getElementById('btn-view');
     const heroMeta = document.getElementById('hero-meta');
     const caption = document.getElementById('caption');
@@ -780,12 +799,18 @@ async function switchRenderMode(targetMode, reason = '') {
         studioBtn.style.display = '';
         studioBtn.textContent = STUDIOS[state.studioMode];
       }
+      if (matBtn) {
+        matBtn.style.visibility = '';
+        matBtn.style.display = '';
+        matBtn.textContent = MATERIALS[state.materialMode];
+      }
       heroMeta?.classList.add('hidden');
       caption?.classList.remove('hidden');
       labRow?.classList.remove('hidden');
-      if (kbdHint) kbdHint.textContent = 'Drag to spin · ←/→ shape · R new seed · D/G mode · L screensaver · M studio · U music · Space pause · H hide UI';
+      if (kbdHint) kbdHint.textContent = 'Drag to spin · ←/→ shape · R new seed · D/G/E mode · C material · L screensaver · M studio · U music · Space pause · H hide UI';
       state.labHandle = await mountLab(canvas, {
         getStudioMode: () => state.studioMode,
+        getMaterialMode: () => state.materialMode,
         getPaused: () => state.paused,
       });
     } else if (targetMode === '2d' || !navigator.gpu) {
@@ -801,6 +826,7 @@ async function switchRenderMode(targetMode, reason = '') {
       if (viewBtn) viewBtn.textContent = 'Optical Lab →';
       if (modeBtn) { modeBtn.style.visibility = ''; modeBtn.textContent = '3D Mode'; }
       if (studioBtn) studioBtn.style.visibility = 'hidden';
+      if (matBtn) matBtn.style.visibility = 'hidden';
       heroMeta?.classList.remove('hidden');
       caption?.classList.add('hidden');
       labRow?.classList.add('hidden');
@@ -821,11 +847,16 @@ async function switchRenderMode(targetMode, reason = '') {
         studioBtn.style.display = '';
         studioBtn.textContent = STUDIOS[state.studioMode];
       }
+      if (matBtn) {
+        matBtn.style.visibility = '';
+        matBtn.style.display = '';
+        matBtn.textContent = MATERIALS[state.materialMode];
+      }
       heroMeta?.classList.remove('hidden');
       caption?.classList.add('hidden');
       labRow?.classList.add('hidden');
-      if (kbdHint) kbdHint.textContent = 'Drag/fling flakes · M studio · L lab · 2 2D/3D · U music · V voice · N next · Space pause · F fullscreen · H hide UI';
-      if (heroMeta) heroMeta.textContent = 'Loading 100-plate snowflake atlas…';
+      if (kbdHint) kbdHint.textContent = 'Drag/fling flakes · M studio · C material · L lab · 2 2D/3D · U music · V voice · N next · Space pause · F fullscreen · H hide UI';
+      if (heroMeta) heroMeta.textContent = 'Loading snowflake atlas…';
       await startWebGPU3D(canvas, myGen);
     }
   } finally {
@@ -1372,10 +1403,10 @@ async function startWebGPU3D(canvas, myGen) {
       // Upload static post uniforms only on resize (not every frame).
       postF32[0] = w;
       postF32[1] = h;
-      postF32[2] = hdrMode === 1 ? 1.15 : 0.65;
+      postF32[2] = hdrMode === 1 ? 1.15 : 0.68;
       postU32[3] = hdrMode;
-      postF32[4] = 0.42;
-      postF32[5] = 0.95;
+      postF32[4] = 0.54;
+      postF32[5] = 0.80;
       postF32[6] = 2.0;
       postF32[7] = 0;
       device.queue.writeBuffer(post.uniformBuffer, 0, postData);
@@ -1747,7 +1778,7 @@ async function startWebGPU3D(canvas, myGen) {
         f32[24] = cx;
         f32[25] = cy;
         f32[26] = slot.depthFade;
-        f32[27] = 0;
+        u32[27] = state.materialMode;
         device.queue.writeBuffer(slot.dnaUniformBuffer, 0, slot.dnaData);
       } else {
         const f32 = slot.f32;
@@ -1770,8 +1801,8 @@ async function startWebGPU3D(canvas, myGen) {
         f32[15] = state.bellPulse;
         f32[16] = cx;
         f32[17] = cy;
-        f32[18] = 0;
-        f32[19] = 0;
+        u32[18] = state.materialMode;
+        f32[19] = slot.meta.sdf_scale || 0.21875;
         device.queue.writeBuffer(slot.uniformBuffer, 0, slot.data);
       }
       drawList.push({ slot, isDna, sx: sx0, sy: sy0, sw: sx1 - sx0, sh: sy1 - sy0 });

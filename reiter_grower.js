@@ -165,13 +165,45 @@ export class ReiterGrower {
     this.counter = 0;
   }
 
+  _randomFlightRecipe() {
+    // Continuous 4-stage randomized cloud-flight generator: mixes plate, star, and fern bands.
+    const bands = [
+      { beta: 0.54, gamma: 0.0009, alpha: 1.01, speed: 1.0 }, // lacy fern
+      { beta: 0.62, gamma: 0.0028, alpha: 0.99, speed: 1.3 }, // broad star
+      { beta: 0.72, gamma: 0.0120, alpha: 0.78, speed: 1.8 }, // sectored plate
+      { beta: 0.79, gamma: 0.0220, alpha: 0.62, speed: 2.2 }, // solid hex plate
+    ];
+    const stages = [];
+    let speedAcc = 0;
+    const fracs = [0.24, 0.28, 0.26, 0.22];
+    for (let i = 0; i < 4; i++) {
+      const b = bands[Math.floor(Math.random() * bands.length)];
+      speedAcc += b.speed * fracs[i];
+      stages.push({
+        frac: fracs[i],
+        beta: Math.max(0.48, Math.min(0.84, jitter(b.beta, 0.025))),
+        gamma: Math.max(0.0006, Math.min(0.032, jitter(b.gamma, b.gamma * 0.20))),
+        alpha: Math.max(0.48, Math.min(1.03, jitter(b.alpha, 0.04))),
+      });
+    }
+    const steps = Math.round(Math.max(230, Math.min(490, 520 / Math.max(1.0, speedAcc))));
+    return {
+      code: 'P1x-L',
+      name: 'Live Cloud-Flight Crystal',
+      isPlate: speedAcc > 1.55,
+      steps,
+      stages,
+    };
+  }
+
   _pickRecipe() {
+    if (Math.random() < 0.42) return this._randomFlightRecipe();
     const base = CLOUD_RECIPES[Math.floor(Math.random() * CLOUD_RECIPES.length)];
     return {
       code: base.code,
       name: base.name,
       isPlate: !!base.isPlate,
-      steps: base.steps || 640,
+      steps: base.steps || 480,
       stages: base.stages.map((st) => ({
         frac: st.frac,
         beta: Math.max(0.32, Math.min(0.88, jitter(st.beta, 0.025))),
@@ -194,21 +226,35 @@ export class ReiterGrower {
   /** Begin growing a brand-new unique Reiter crystal in the background (non-blocking). */
   beginJob(totalSteps = null) {
     const recipe = this._pickRecipe();
+    const isTwin12 = !recipe.isPlate && Math.random() < 0.18;
     const resolvedSteps = totalSteps || Math.round(recipe.steps * (this.gridSize / 256));
-    const seed = (Math.random() * 0xffffffff) >>> 0;
+    const rawSeed = (Math.random() * 0x7fffffff) >>> 0;
+    const seed = isTwin12 ? ((rawSeed | 0x80000000) >>> 0) : rawSeed;
     const beta0 = recipe.stages[0].beta;
     this.initArr.fill(beta0);
-    const mid = this.gridSize >> 1;
-    // Tiny hexagonal seed embryo at the center of the lattice.
-    this.initArr[mid * this.gridSize + mid] = 1.0;
+    const n = this.gridSize;
+    const mid = n >> 1;
+    // Pick embryo seed shape for richer core diversity: classic point, hollow hex ring, or 3-fold trigonal seed.
+    const embryoRoll = Math.random();
+    if (embryoRoll < 0.18) {
+      // Hollow 6-cell hex ring embryo (radius 2) -> lacy open-core stars
+      const ring = [[-2, 0], [2, 0], [-1, -2], [1, -2], [-1, 2], [1, 2]];
+      for (const [dx, dy] of ring) this.initArr[(mid + dy) * n + (mid + dx)] = 1.0;
+    } else if (embryoRoll < 0.32 && !isTwin12) {
+      // 3-fold trigonal embryo -> rare natural triangular / 3-lobed snowflakes
+      const tri = [[0, -2], [-2, 1], [2, 1], [0, 0]];
+      for (const [dx, dy] of tri) this.initArr[(mid + dy) * n + (mid + dx)] = 1.0;
+    } else {
+      this.initArr[mid * n + mid] = 1.0;
+    }
     this.device.queue.writeBuffer(this.bufA, 0, this.initArr);
     this.device.queue.writeBuffer(this.bufB, 0, this.initArr);
     this.device.queue.writeBuffer(this.ageBuf, 0, this.zeroArr);
 
     this.counter++;
     this.active = {
-      id: `reiter_${this.counter}_${seed.toString(16)}`,
-      recipe,
+      id: `reiter_${this.counter}_${rawSeed.toString(16)}`,
+      recipe: isTwin12 ? { ...recipe, code: 'P6-L', name: 'Live 12-Branched Twin' } : recipe,
       seed,
       step: 0,
       totalSteps: resolvedSteps,
@@ -228,35 +274,36 @@ export class ReiterGrower {
     const job = this.active;
     const wg = Math.ceil(this.gridSize / 8);
     const toRun = Math.min(stepsPerFrame, job.totalSteps - job.step);
-    if (toRun > 0) {
-      // One uniform write per frame batch (all steps in the batch share the same stage & age band).
-      const st = this._stageFor(job.recipe, job.step, job.totalSteps);
-      this.uU32[0] = this.gridSize;
-      this.uU32[1] = job.step;
-      this.uU32[2] = job.totalSteps;
-      this.uU32[3] = job.seed;
-      this.uF32[4] = st.beta;
-      this.uF32[5] = st.gamma;
-      this.uF32[6] = st.alpha;
-      this.uF32[7] = 0.035; // gentle natural symmetry-breaking jitter
-      this.device.queue.writeBuffer(this.uniformBuf, 0, this.uData);
+    const willFinish = job.step + toRun >= job.totalSteps;
 
-      const encoder = this.device.createCommandEncoder();
-      for (let k = 0; k < toRun; k++) {
-        const pass = encoder.beginComputePass();
-        pass.setPipeline(this.stepPipe);
-        pass.setBindGroup(0, job.parity === 0 ? this.stepBgA : this.stepBgB);
-        pass.dispatchWorkgroups(wg, wg, 1);
-        pass.end();
-        job.parity ^= 1;
-        job.step++;
-      }
-      this.device.queue.submit([encoder.finish()]);
+    const st = this._stageFor(job.recipe, job.step, job.totalSteps);
+    this.uU32[0] = this.gridSize;
+    this.uU32[1] = job.step;
+    this.uU32[2] = job.totalSteps;
+    this.uU32[3] = job.seed;
+    this.uF32[4] = st.beta;
+    this.uF32[5] = st.gamma;
+    this.uF32[6] = st.alpha;
+    this.uF32[7] = 0.035; // gentle natural symmetry-breaking jitter
+    this.device.queue.writeBuffer(this.uniformBuf, 0, this.uData);
+
+    const encoder = this.device.createCommandEncoder();
+    for (let k = 0; k < toRun; k++) {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(this.stepPipe);
+      pass.setBindGroup(0, job.parity === 0 ? this.stepBgA : this.stepBgB);
+      pass.dispatchWorkgroups(wg, wg, 1);
+      pass.end();
+      job.parity ^= 1;
+      job.step++;
     }
 
-    if (job.step < job.totalSteps) return null;
+    if (!willFinish) {
+      this.device.queue.submit([encoder.finish()]);
+      return null;
+    }
 
-    // Bake into a standalone rgba8unorm GPU texture compatible with crystal_hires_raytrace.wgsl.
+    // Fold cs_bake_hd into the same encoder so the final frame uses 1 queue.submit instead of 2.
     const texture = this.device.createTexture({
       label: job.id,
       size: [this.gridSize, this.gridSize, 1],
@@ -268,29 +315,22 @@ export class ReiterGrower {
       layout: this.bakePipe.getBindGroupLayout(1),
       entries: [{ binding: 0, resource: view }],
     });
-
-    this.uU32[0] = this.gridSize;
-    this.uU32[1] = job.step;
-    this.uU32[2] = job.totalSteps;
-    this.uU32[3] = job.seed;
-    this.device.queue.writeBuffer(this.uniformBuf, 0, this.uData);
-
-    const enc = this.device.createCommandEncoder();
-    const pass = enc.beginComputePass();
-    pass.setPipeline(this.bakePipe);
-    pass.setBindGroup(0, job.parity === 0 ? this.bakeBgA : this.bakeBgB);
-    pass.setBindGroup(1, bakeBg1);
-    pass.dispatchWorkgroups(wg, wg, 1);
-    pass.end();
-    this.device.queue.submit([enc.finish()]);
+    const bakePass = encoder.beginComputePass();
+    bakePass.setPipeline(this.bakePipe);
+    bakePass.setBindGroup(0, job.parity === 0 ? this.bakeBgA : this.bakeBgB);
+    bakePass.setBindGroup(1, bakeBg1);
+    bakePass.dispatchWorkgroups(wg, wg, 1);
+    bakePass.end();
+    this.device.queue.submit([encoder.finish()]);
 
     const result = {
       id: job.id,
       code: job.recipe.code,
-      name: `${job.recipe.name} #${job.seed.toString(16).slice(0, 4).toUpperCase()}`,
+      name: `${job.recipe.name} #${(job.seed & 0xffff).toString(16).toUpperCase().padStart(4, '0')}`,
       texture,
       view,
       max_half_z: job.recipe.isPlate ? 0.095 : 0.068,
+      sdf_scale: 28.0 / this.gridSize, // matches [-7, +7] px mapped over [0, 1] in world [-1, +1]
       cells: this.totalCells,
       isLiveReiter: true,
     };

@@ -18,7 +18,7 @@ struct RenderUniforms {
   dna1: vec4<f32>, // (branch_spread, taper_power, seed_phase, asym_strength)
   offset_ndc: vec2<f32>,
   depth_fade: f32,
-  pad3: f32,
+  material_mode: u32, // 0=Pure Ice, 1=Silver Metal, 2=Matte Snow
 };
 
 @group(0) @binding(0) var<uniform> u: RenderUniforms;
@@ -583,6 +583,30 @@ fn calc_ao_3d(p: vec3<f32>, n: vec3<f32>) -> f32 {
   return clamp(1.0 - occ * 0.62, 0.30, 1.0);
 }
 
+// 3-tap directional soft self-shadow toward the primary key light for GI & matte snow depth.
+fn calc_soft_shadow_3d(p: vec3<f32>, l_dir: vec3<f32>) -> f32 {
+  var sh = 1.0;
+  let d1 = map_crystal(p + l_dir * 0.032).x;
+  let d2 = map_crystal(p + l_dir * 0.090).x;
+  let d3 = map_crystal(p + l_dir * 0.190).x;
+  sh = min(sh, clamp(d1 / (0.032 * 0.45), 0.30, 1.0));
+  sh = min(sh, clamp(d2 / (0.090 * 0.45), 0.30, 1.0));
+  sh = min(sh, clamp(d3 / (0.190 * 0.45), 0.30, 1.0));
+  return sh;
+}
+
+// Deterministic object-space micro-facet glint ("diamond dust" sparkle anchored to crystal p).
+fn snow_sparkle_3d(p: vec3<f32>, n: vec3<f32>, view_dir: vec3<f32>, light_dir: vec3<f32>, density: f32) -> f32 {
+  let cell = floor(p * density);
+  let h1 = fract(sin(dot(cell, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+  let h2 = fract(sin(dot(cell, vec3<f32>(269.5, 183.3, 246.1))) * 43758.5453);
+  let h3 = fract(sin(dot(cell, vec3<f32>(113.5, 271.9, 124.6))) * 43758.5453);
+  let jitter_n = normalize(n + (vec3<f32>(h1, h2, h3) * 2.0 - 1.0) * 0.42);
+  let half_v = normalize(light_dir + view_dir);
+  let ndh = max(dot(jitter_n, half_v), 0.0);
+  return pow(ndh, 96.0) * step(0.62, h3);
+}
+
 fn fresnel_schlick(cos_theta: f32, n1: f32, n2: f32) -> f32 {
   var r0 = (n1 - n2) / (n1 + n2);
   r0 = r0 * r0;
@@ -766,13 +790,48 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
 
     // Analytic grazing/curvature variance estimate for reflection-only specular AA
     let edge_var = 0.065 + 0.22 * pow(1.0 - cos_i, 2.0) + f32(bounce) * 0.05;
+    let r_dir = reflect(dir, n);
+
+    // Material Mode 1: Opaque Silvery Metal (polished chrome + satin sheen + self-shadowing + sparkles)
+    if (u.material_mode == 1u) {
+      let ao = calc_ao_3d(p, n);
+      let sh = calc_soft_shadow_3d(p + n * 0.008, u.light_dir);
+      let env_sharp = eval_environment(r_dir, u.studio_mode, edge_var * 0.65);
+      let env_satin = eval_environment(r_dir, u.studio_mode, edge_var + 0.28);
+      let f0 = vec3<f32>(0.90, 0.94, 0.99);
+      let x = clamp(1.0 - cos_i, 0.0, 1.0);
+      let x5 = x * x * x * x * x;
+      let fresnel = f0 + (vec3<f32>(1.0) - f0) * x5;
+      let gi_sky = mix(vec3<f32>(0.10, 0.14, 0.22), vec3<f32>(0.42, 0.48, 0.58), n.y * 0.5 + 0.5);
+      let rim = pow(1.0 - cos_i, 3.0) * vec3<f32>(1.4, 1.55, 1.8) * ao;
+      let spk = snow_sparkle_3d(p, n, -dir, u.light_dir, 46.0) * vec3<f32>(5.5, 5.8, 6.4) * sh;
+      let col = (fresnel * (env_sharp * 0.68 + env_satin * 0.36) * mix(0.45, 1.0, sh) + gi_sky * 0.55) * ao + rim * 0.42 + spk;
+      return vec4<f32>(col, 1.0);
+    }
+
+    // Material Mode 2: Opaque Matte White Powdered Snow in Bright Sunlight (GI + soft self-shadowing + diamond dust)
+    if (u.material_mode == 2u) {
+      let ao = calc_ao_3d(p, n);
+      let sh = calc_soft_shadow_3d(p + n * 0.008, u.light_dir);
+      let ndl_raw = dot(n, u.light_dir);
+      let wrap_diff = clamp((ndl_raw + 0.24) / 1.24, 0.0, 1.0);
+      let sun_col = select(vec3<f32>(1.72, 1.66, 1.56), vec3<f32>(1.45, 1.52, 1.60), u.studio_mode == 2u);
+      let sky_gi = mix(vec3<f32>(0.16, 0.25, 0.44), vec3<f32>(0.44, 0.60, 0.88), n.y * 0.5 + 0.5);
+      let bounce_gi = vec3<f32>(0.22, 0.24, 0.28) * (1.0 - ao) * (0.35 + 0.65 * wrap_diff);
+      let studio_tint = select(vec3<f32>(0.0), eval_environment(n, u.studio_mode, 0.55) * 0.055, u.studio_mode == 3u || u.studio_mode == 4u);
+      let sss_rim = pow(1.0 - cos_i, 2.4) * (0.28 + 0.55 * max(0.0, dot(-dir, -u.light_dir) * 0.5 + 0.5)) * vec3<f32>(0.95, 0.98, 1.08);
+      let spk = snow_sparkle_3d(p, n, -dir, u.light_dir, 58.0) * vec3<f32>(6.8, 7.2, 8.2) * (0.35 + 0.65 * sh);
+      let albedo = vec3<f32>(0.94, 0.97, 1.00);
+      let direct = albedo * sun_col * wrap_diff * mix(0.26, 1.0, sh) * mix(0.62, 1.0, ao);
+      let indirect = albedo * (sky_gi * ao + bounce_gi + studio_tint);
+      return vec4<f32>(direct + indirect + sss_rim * 0.36 + spk, 1.0);
+    }
 
     let n1 = select(1.0, N_GREEN, inside);
     let n2 = select(N_GREEN, 1.0, inside);
     let eta = n1 / n2;
 
     let f_refl = fresnel_schlick(cos_i, n1, n2);
-    let r_dir = reflect(dir, n);
 
     // Sinc-damped thin-film interference inside pinched air cavities (zero candystriping!)
     if (film_mask > 0.05 && u.studio_mode != 2u) {
@@ -789,8 +848,10 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
       let ao = calc_ao_3d(p, n);
       shade_mul = mix(vec3<f32>(0.42, 0.55, 0.82), vec3<f32>(1.0), ao);
       throughput = throughput * mix(vec3<f32>(0.64, 0.77, 0.95), vec3<f32>(1.0), ao);
+      let ice_spk = snow_sparkle_3d(p, n, -dir, u.light_dir, 42.0) * vec3<f32>(3.8, 4.2, 5.0) * ao;
+      accum = accum + throughput * ice_spk;
     }
-    accum = accum + throughput * f_refl * refl_env * select(0.95, 0.72, inside) * shade_mul;
+    accum = accum + throughput * f_refl * refl_env * select(1.18, 0.82, inside) * shade_mul;
 
     // Smooth critical-angle TIR feathering (prevents single-pixel critical-angle popping)
     let sin2_t = eta * eta * max(0.0, 1.0 - cos_i * cos_i);
@@ -833,9 +894,9 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(vec3<f32>(out_val), clamp(0.18 + edge * 0.82, 0.0, 1.0));
   }
 
-  // Natural alpha: pure ice is crystal clear straight-on, luminous at edges/glints/TIR
+  // Natural alpha: pure ice with stronger jewel-like presence on edges & sunlit glints
   let lum = max(accum.r, max(accum.g, accum.b));
-  let alpha = clamp(0.08 + tir_hits * 0.30 + pow(max_slope, 2.2) * 0.56 + lum * 0.24, 0.0, 1.0);
+  let alpha = clamp(0.18 + tir_hits * 0.34 + pow(max_slope, 1.9) * 0.58 + lum * 0.30, 0.0, 1.0);
   return vec4<f32>(accum, alpha);
 }
 

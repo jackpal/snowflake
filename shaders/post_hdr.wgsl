@@ -68,7 +68,9 @@ fn fs_bright_h(in: VsOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_blur_v(in: VsOut) -> @location(0) vec4<f32> {
-  let dy = vec2<f32>(0.0, u.blur_scale * 1.4 / max(u.resolution.y, 1.0));
+  let step_x = u.blur_scale * 1.4 / max(u.resolution.x, 1.0);
+  let step_y = u.blur_scale * 1.4 / max(u.resolution.y, 1.0);
+  let dy = vec2<f32>(0.0, step_y);
   var acc = textureSampleLevel(tex_a, lin_samp, in.uv, 0.0).rgb * G_W0;
   acc = acc + (textureSampleLevel(tex_a, lin_samp, in.uv + dy * 1.0, 0.0).rgb
              + textureSampleLevel(tex_a, lin_samp, in.uv - dy * 1.0, 0.0).rgb) * G_W1;
@@ -76,7 +78,14 @@ fn fs_blur_v(in: VsOut) -> @location(0) vec4<f32> {
              + textureSampleLevel(tex_a, lin_samp, in.uv - dy * 2.0, 0.0).rgb) * G_W2;
   acc = acc + (textureSampleLevel(tex_a, lin_samp, in.uv + dy * 3.0, 0.0).rgb
              + textureSampleLevel(tex_a, lin_samp, in.uv - dy * 3.0, 0.0).rgb) * G_W3;
-  return vec4<f32>(acc, 1.0);
+  // Subtle 4-point diagonal diffraction star-glint on ultra-bright HDR highlights (zero extra render passes).
+  let d1 = vec2<f32>(step_x * 2.2, step_y * 2.2);
+  let d2 = vec2<f32>(step_x * 2.2, -step_y * 2.2);
+  let s1 = max(textureSampleLevel(tex_a, lin_samp, in.uv + d1, 0.0).rgb - vec3<f32>(0.45), vec3<f32>(0.0))
+         + max(textureSampleLevel(tex_a, lin_samp, in.uv - d1, 0.0).rgb - vec3<f32>(0.45), vec3<f32>(0.0));
+  let s2 = max(textureSampleLevel(tex_a, lin_samp, in.uv + d2, 0.0).rgb - vec3<f32>(0.45), vec3<f32>(0.0))
+         + max(textureSampleLevel(tex_a, lin_samp, in.uv - d2, 0.0).rgb - vec3<f32>(0.45), vec3<f32>(0.0));
+  return vec4<f32>(acc + (s1 + s2) * 0.14, 1.0);
 }
 
 fn agx_default_contrast_approx(x: vec3<f32>) -> vec3<f32> {

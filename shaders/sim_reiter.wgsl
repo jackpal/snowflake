@@ -97,27 +97,12 @@ fn cs_step(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 }
 
-// Bake final crystal into the 4-channel RGBA8 format expected by crystal_hires_raytrace.wgsl:
-//   R = signed distance (0.5 = edge, >0.5 = inside)
-//   G = beveled 3D prism half-thickness + gentle terrace rings
-//   B = internal air-cavity / thin-film iridescence mask
-//   A = normalized growth timestamp (0..1)
-// Resamples hex rows by 1 / (sqrt(3)/2) so every crystal is a geometrically exact regular hexagon.
-@compute @workgroup_size(8, 8, 1)
-fn cs_bake_hd(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let n = i32(u.grid_size);
-  let ox = i32(gid.x);
-  let oy = i32(gid.y);
-  if (ox >= n || oy >= n) { return; }
-
+fn sample_hex_bake(tx: f32, ty: f32, n: i32) -> vec4<f32> {
   let mid = f32(n) * 0.5;
-  let tx = f32(ox) - mid;
-  let ty = f32(oy) - mid;
   let y = i32(round(mid + ty * 1.1547005)); // 1 / (sqrt(3)/2)
   let x = i32(round(mid + tx - select(0.0, 0.5, (y & 1) == 1)));
   if (x < 0 || x >= n || y < 0 || y >= n) {
-    textureStore(out_tex, vec2<i32>(ox, oy), vec4<f32>(0.0));
-    return;
+    return vec4<f32>(0.0);
   }
 
   let idx = u32(y * n + x);
@@ -134,7 +119,6 @@ fn cs_bake_hd(@builtin(global_invocation_id) gid: vec3<u32>) {
       let s_idx = u32(sy * n + sx);
       let s_frz = s_in[s_idx] >= 1.0;
       if (s_frz != frozen) {
-        // Aspect-correct hexagonal row spacing (odd rows shifted +0.5, y step sqrt(3)/2)
         let fx = f32(dx) + select(0.0, 0.5, (sy & 1) == 1) - select(0.0, 0.5, (y & 1) == 1);
         let fy = f32(dy) * 0.8660254;
         let d2 = fx * fx + fy * fy;
@@ -148,17 +132,41 @@ fn cs_bake_hd(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let dist_px = sqrt(min_d2);
   let signed_px = select(-dist_px, dist_px, frozen);
-  // Map [-7, +7] px into [0, 1] with 0.5 at the ice boundary.
   let r_sdf = clamp(0.5 + signed_px / 14.0, 0.0, 1.0);
-
-  // Smooth beveled thickness + gentle low-frequency terrace rings (avoids sub-pixel pebble shimmer).
   let bevel = smoothstep(0.0, 5.2, signed_px);
   let core_taper = 1.0 - 0.30 * clamp(length(vec2<f32>(tx, ty)) / mid, 0.0, 1.0);
   let terrace = 0.96 + 0.04 * sin(age * 12.566);
   let g_thick = select(0.0, clamp(bevel * core_taper * terrace, 0.14, 1.0), frozen);
-
-  // Subtle thin-film iridescence along growth seams without high-frequency speckle.
   let b_cav = select(0.0, clamp(edge_age_diff * 2.2 + (1.0 - bevel) * 0.25, 0.0, 1.0), frozen);
+  return vec4<f32>(r_sdf, g_thick, b_cav, select(0.0, age, frozen));
+}
 
-  textureStore(out_tex, vec2<i32>(ox, oy), vec4<f32>(r_sdf, g_thick, b_cav, select(0.0, age, frozen)));
+// Bake final crystal into the 4-channel RGBA8 format expected by crystal_hires_raytrace.wgsl:
+//   R = signed distance (0.5 = edge, >0.5 = inside)
+//   G = beveled 3D prism half-thickness + gentle terrace rings
+//   B = internal air-cavity / thin-film iridescence mask
+//   A = normalized growth timestamp (0..1)
+// Resamples hex rows by 1 / (sqrt(3)/2) so every crystal is a geometrically exact regular hexagon.
+// Bit 31 of u.seed composites a 30-degree rotated twin to form 12-branched snowflakes at zero extra sim cost.
+@compute @workgroup_size(8, 8, 1)
+fn cs_bake_hd(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let n = i32(u.grid_size);
+  let ox = i32(gid.x);
+  let oy = i32(gid.y);
+  if (ox >= n || oy >= n) { return; }
+
+  let mid = f32(n) * 0.5;
+  let tx = f32(ox) - mid;
+  let ty = f32(oy) - mid;
+  var out_val = sample_hex_bake(tx, ty, n);
+
+  if ((u.seed & 0x80000000u) != 0u) {
+    // Rotate by 30 deg (cos=0.8660254, sin=0.5) and union into a 12-branched twin crystal.
+    let rx = tx * 0.8660254 - ty * 0.5;
+    let ry = tx * 0.5 + ty * 0.8660254;
+    let twin = sample_hex_bake(rx, ry, n);
+    out_val = max(out_val, twin);
+  }
+
+  textureStore(out_tex, vec2<i32>(ox, oy), out_val);
 }
