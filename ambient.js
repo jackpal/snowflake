@@ -18,15 +18,16 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=33';
+} from './gpu.js?v=34';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=35';
 import { ReiterGrower } from './reiter_grower.js?v=8';
-import { mountLab } from './lab.js?v=56';
+import { mountLab } from './lab.js?v=57';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
-const MATERIALS = ['Pure Ice', 'Silver', 'Snow'];
+const MATERIALS = ['Mixed', 'Pure Ice', 'Silver', 'Snow'];
+const MATERIAL_KEYS = ['mixed', 'ice', 'silver', 'snow'];
 const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.
 const SETTINGS_KEY = 'snowflake.screensaver.settings.v1';
 
@@ -43,7 +44,7 @@ function saveSettings() {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       studioMode: state.studioMode,
-      materialMode: state.materialMode,
+      materialKey: MATERIAL_KEYS[state.materialMode] || 'mixed',
       autoCycle: state.autoCycle,
       renderMode: state.activeMode,
       musicVoice: state.bells?.voice || state.savedVoice || 'xylophone',
@@ -57,11 +58,14 @@ const state = {
   studioMode: Number.isInteger(initialSettings.studioMode) && initialSettings.studioMode >= 0 && initialSettings.studioMode < STUDIOS.length
     ? initialSettings.studioMode
     : 3, // Default: Christmas Tree W-garland bokeh
-  materialMode: Number.isInteger(initialSettings.materialMode) && initialSettings.materialMode >= 0 && initialSettings.materialMode < MATERIALS.length
-    ? initialSettings.materialMode
-    : 0, // Default: Pure Ice (upgraded)
+  materialMode: MATERIAL_KEYS.includes(initialSettings.materialKey)
+    ? MATERIAL_KEYS.indexOf(initialSettings.materialKey)
+    : 0, // Default: Mixed (Pure Ice + Silver + Matte Snow together)
   autoCycle: Boolean(initialSettings.autoCycle),
   cycleTimer: 0,
+  bgTransPending: false,
+  bgTransProgress: 1.0,
+  bgTransStyle: 0,
   savedVoice: ['xylophone', 'bells', 'organ'].includes(initialSettings.musicVoice)
     ? initialSettings.musicVoice
     : 'xylophone',
@@ -170,6 +174,7 @@ function makeSlot(isHero, idx, device, hiresPipe, crystalPipe) {
     isHero,
     idx,
     kind: 'hires', // 'hires' | 'dna' | 'reiter'
+    material: idx % 3, // per-flake material (0=Ice, 1=Silver, 2=Snow) used in Mixed mode
     uniformBuffer,
     data,
     f32,
@@ -285,6 +290,7 @@ function resetSlotPose(slot, aspect, initial = false, staggerIdx = 0, totalBg = 
   slot.flingSpin = 0;
   slot.spinAxis = randomSpinAxis();
   slot.quat = randomQuat();
+  if (!initial) slot.material = Math.floor(Math.random() * 3);
 }
 
 // Downsample the 512x512 SDF R-channel into a compact 64x64 Uint8Array for exact shape hit-testing.
@@ -619,6 +625,8 @@ function bindUI() {
   studioBtn?.addEventListener('click', () => {
     state.studioMode = (state.studioMode + 1) % STUDIOS.length;
     if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
+    state.bgTransPending = true;
+    state.bgTransStyle = (state.bgTransStyle + 1) % 3;
     state.cycleTimer = 0;
     studioBtn.textContent = STUDIOS[state.studioMode];
     state.labHandle?.setStudioMode(state.studioMode);
@@ -1368,7 +1376,9 @@ async function startWebGPU3D(canvas, myGen) {
   }
 
   let backdropTarget = null;
+  let prevBackdropTarget = null;
   let blitBindGroup = null;
+  const blitData = new Float32Array(4);
   let hdrTarget = null;
   let bloomH = null;
   let bloomV = null;
@@ -1408,6 +1418,7 @@ async function startWebGPU3D(canvas, myGen) {
     }
     if (!hdrTarget || hdrTarget.width !== w || hdrTarget.height !== h) {
       if (backdropTarget) backdropTarget.texture.destroy();
+      if (prevBackdropTarget) prevBackdropTarget.texture.destroy();
       if (hdrTarget) hdrTarget.texture.destroy();
       if (bloomH) bloomH.texture.destroy();
       if (bloomV) bloomV.texture.destroy();
@@ -1415,9 +1426,14 @@ async function startWebGPU3D(canvas, myGen) {
       const bh = Math.max(1, Math.floor(h / 2));
       const bloomW = Math.max(1, Math.floor(w / 4));
       const bloomH_ = Math.max(1, Math.floor(h / 4));
-      // Half-res bokeh buffer cuts backdrop VRAM and fragment work by 75%.
-      backdropTarget = createHdrTarget(device, bw, bh);
-      blitBindGroup = blit.makeBindGroup(backdropTarget.view);
+      // Half-res bokeh buffers (cur + prev snapshot for frosty tear/wipe transitions).
+      backdropTarget = createHdrTarget(device, bw, bh, true);
+      prevBackdropTarget = createHdrTarget(device, bw, bh, true);
+      blitBindGroup = blit.makeBindGroup(backdropTarget.view, prevBackdropTarget.view);
+      state.bgTransProgress = 1.0;
+      state.bgTransPending = false;
+      blitData[0] = 1.0;
+      device.queue.writeBuffer(blit.uniformBuffer, 0, blitData);
       state.backdropTarget = backdropTarget;
       hdrTarget = createHdrTarget(device, w, h);
       // Quarter-res bloom buffers cut post-process bandwidth by ~85%.
@@ -1641,7 +1657,7 @@ async function startWebGPU3D(canvas, myGen) {
 
     if (!state.paused) {
       state.elapsed += dt;
-      // Optional Auto-Cycle mode: rotates through all 15 (studio x material) pairings every 25 s.
+      // Optional Auto-Cycle mode: rotates through studios and materials every 25 s.
       if (state.autoCycle) {
         state.cycleTimer += dt;
         if (state.cycleTimer >= 25.0) {
@@ -1649,12 +1665,17 @@ async function startWebGPU3D(canvas, myGen) {
           state.studioMode = (state.studioMode + 1) % STUDIOS.length;
           state.materialMode = (state.materialMode + 1) % MATERIALS.length;
           if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
+          state.bgTransPending = true;
+          state.bgTransStyle = (state.bgTransStyle + 1) % 3;
           const sBtn = document.getElementById('btn-studio');
           if (sBtn) sBtn.textContent = STUDIOS[state.studioMode];
           const mBtn = document.getElementById('btn-material');
           if (mBtn) mBtn.textContent = MATERIALS[state.materialMode];
           state.dirty = true;
         }
+      }
+      if (state.bgTransProgress < 1.0) {
+        state.bgTransProgress = Math.min(1.0, state.bgTransProgress + dt / 1.15);
       }
       // Grow the next unique live Reiter crystal gently on the GPU after startup settles.
       if (state.reiterGrower && state.elapsed > 1.5 && state.reiterQueue.length < 2) {
@@ -1817,7 +1838,7 @@ async function startWebGPU3D(canvas, myGen) {
         f32[24] = cx;
         f32[25] = cy;
         f32[26] = slot.depthFade;
-        u32[27] = state.materialMode;
+        u32[27] = state.materialMode === 0 ? slot.material : (state.materialMode - 1);
         device.queue.writeBuffer(slot.dnaUniformBuffer, 0, slot.dnaData);
       } else {
         const f32 = slot.f32;
@@ -1840,7 +1861,7 @@ async function startWebGPU3D(canvas, myGen) {
         f32[15] = state.bellPulse;
         f32[16] = cx;
         f32[17] = cy;
-        u32[18] = state.materialMode;
+        u32[18] = state.materialMode === 0 ? slot.material : (state.materialMode - 1);
         f32[19] = slot.meta.sdf_scale || 0.21875;
         device.queue.writeBuffer(slot.uniformBuffer, 0, slot.data);
       }
@@ -1848,6 +1869,24 @@ async function startWebGPU3D(canvas, myGen) {
     }
 
     const encoder = device.createCommandEncoder();
+    // Snapshot the outgoing backdrop before overwriting it when a studio switch occurs.
+    if (state.bgTransPending && backdropTarget && prevBackdropTarget && renderedBgKey !== '') {
+      encoder.copyTextureToTexture(
+        { texture: backdropTarget.texture },
+        { texture: prevBackdropTarget.texture },
+        [backdropTarget.width, backdropTarget.height, 1],
+      );
+      state.bgTransProgress = 0.0;
+      state.bgTransPending = false;
+    } else {
+      state.bgTransPending = false;
+    }
+    blitData[0] = state.bgTransProgress;
+    blitData[1] = state.bgTransStyle;
+    blitData[2] = phase;
+    blitData[3] = 0.0;
+    device.queue.writeBuffer(blit.uniformBuffer, 0, blitData);
+
     const isStaticStudio = state.studioMode === 1 || state.studioMode === 2;
     const bgKey = `${state.studioMode}:${backdropTarget.width}x${backdropTarget.height}`;
     if (!isStaticStudio || renderedBgKey !== bgKey) {

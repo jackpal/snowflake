@@ -18,13 +18,13 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=33';
+} from './gpu.js?v=34';
 import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { ReiterGrower } from './reiter_grower.js?v=8';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
-const MATERIALS = ['Pure Ice', 'Silver', 'Snow'];
+const MATERIALS = ['Mixed', 'Pure Ice', 'Silver', 'Snow'];
 const TARGET_FPS = 30; // Locked at 30 Hz across desktop and iOS for cool, steady rendering.
 
 const INITIAL_QUAT = quatNormalize(
@@ -51,7 +51,8 @@ const state = {
   lastHiResMeta: null,
   lastHiResGpu: null,
   studioMode: 0,
-  materialMode: 0, // 0=Pure Ice, 1=Silver Metal, 2=Matte Snow
+  materialMode: 0, // 0=Mixed, 1=Pure Ice, 2=Silver, 3=Snow
+  mixedMatIdx: 0,
   ssaaSamples: (window.devicePixelRatio || 1) >= 1.5 ? 1 : 4,
   paused: false,
   uiHidden: false,
@@ -150,9 +151,14 @@ function updateUI() {
 // Showcase alternates between curated physics-grown HD crystals and freshly seeded 3D DNA habits
 const DNA_3D_KINDS = [1, 2, 3, 5, 6, 7, 8, 9, 10, 0];
 
+function effectiveMaterial() {
+  return state.materialMode === 0 ? state.mixedMatIdx : (state.materialMode - 1);
+}
+
 function advanceShowcase(delta = 1) {
   state.showcaseTimer = 0;
   state.showcaseCount = Math.max(1, state.showcaseCount + delta);
+  if (state.materialMode === 0) state.mixedMatIdx = (state.mixedMatIdx + 1) % 3;
   // Alternate engines so viewers seamlessly see tall 3D columns/twins/rosettes AND intricate HD plates/ferns
   const wantHiRes = (state.showcaseCount % 2 === 1) && state.hiresList.length > 0;
   if (wantHiRes) {
@@ -172,6 +178,7 @@ function advanceShowcase(delta = 1) {
 }
 
 function cycleShape(delta) {
+  if (state.materialMode === 0) state.mixedMatIdx = (state.mixedMatIdx + 1) % 3;
   if (state.mode === 'showcase') {
     advanceShowcase(delta);
     return;
@@ -886,7 +893,7 @@ export async function mountLab(canvas, host = null) {
       hiresF32[15] = 0;
       hiresF32[16] = 0; // offset_ndc.x
       hiresF32[17] = 0; // offset_ndc.y
-      hiresU32[18] = state.materialMode;
+      hiresU32[18] = effectiveMaterial();
       hiresF32[19] = activeHiResMeta.sdf_scale || 0.21875;
       device.queue.writeBuffer(hires.uniformBuffer, 0, hiresData);
     } else if (activeVolGpu && activeVolMeta) {
@@ -935,7 +942,7 @@ export async function mountLab(canvas, host = null) {
       crystalF32[24] = 0; // offset_ndc.x
       crystalF32[25] = 0; // offset_ndc.y
       crystalF32[26] = 1.0; // depth_fade
-      crystalU32[27] = state.materialMode;
+      crystalU32[27] = effectiveMaterial();
       device.queue.writeBuffer(crystal.uniformBuffer, 0, crystalData);
     }
 
