@@ -18,12 +18,12 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=32';
+} from './gpu.js?v=33';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=35';
 import { ReiterGrower } from './reiter_grower.js?v=8';
-import { mountLab } from './lab.js?v=55';
+import { mountLab } from './lab.js?v=56';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const MATERIALS = ['Pure Ice', 'Silver', 'Snow'];
@@ -44,6 +44,7 @@ function saveSettings() {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       studioMode: state.studioMode,
       materialMode: state.materialMode,
+      autoCycle: state.autoCycle,
       renderMode: state.activeMode,
       musicVoice: state.bells?.voice || state.savedVoice || 'xylophone',
     }));
@@ -59,6 +60,8 @@ const state = {
   materialMode: Number.isInteger(initialSettings.materialMode) && initialSettings.materialMode >= 0 && initialSettings.materialMode < MATERIALS.length
     ? initialSettings.materialMode
     : 0, // Default: Pure Ice (upgraded)
+  autoCycle: Boolean(initialSettings.autoCycle),
+  cycleTimer: 0,
   savedVoice: ['xylophone', 'bells', 'organ'].includes(initialSettings.musicVoice)
     ? initialSettings.musicVoice
     : 'xylophone',
@@ -616,6 +619,7 @@ function bindUI() {
   studioBtn?.addEventListener('click', () => {
     state.studioMode = (state.studioMode + 1) % STUDIOS.length;
     if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
+    state.cycleTimer = 0;
     studioBtn.textContent = STUDIOS[state.studioMode];
     state.labHandle?.setStudioMode(state.studioMode);
     state.dirty = true;
@@ -627,9 +631,21 @@ function bindUI() {
     matBtn.textContent = MATERIALS[state.materialMode];
     matBtn.addEventListener('click', () => {
       state.materialMode = (state.materialMode + 1) % MATERIALS.length;
+      state.cycleTimer = 0;
       matBtn.textContent = MATERIALS[state.materialMode];
       state.labHandle?.setMaterialMode(state.materialMode);
       state.dirty = true;
+      saveSettings();
+      bumpIdleChrome();
+    });
+  }
+  const cycleBtn = document.getElementById('btn-cycle');
+  if (cycleBtn) {
+    cycleBtn.classList.toggle('active', state.autoCycle);
+    cycleBtn.addEventListener('click', () => {
+      state.autoCycle = !state.autoCycle;
+      state.cycleTimer = 0;
+      cycleBtn.classList.toggle('active', state.autoCycle);
       saveSettings();
       bumpIdleChrome();
     });
@@ -709,6 +725,7 @@ function bindUI() {
   window.addEventListener('keydown', (e) => {
     if (e.key === 'm' || e.key === 'M') document.getElementById('btn-studio').click();
     else if (e.key === 'c' || e.key === 'C') document.getElementById('btn-material')?.click();
+    else if (e.key === 't' || e.key === 'T') document.getElementById('btn-cycle')?.click();
     else if (e.key === 'u' || e.key === 'U') document.getElementById('btn-music').click();
     else if (e.key === 'v' || e.key === 'V') document.getElementById('btn-voice')?.click();
     else if (e.key === 'n' || e.key === 'N') document.getElementById('btn-skip').click();
@@ -779,6 +796,7 @@ async function switchRenderMode(targetMode, reason = '') {
     const modeBtn = document.getElementById('btn-mode');
     const studioBtn = document.getElementById('btn-studio');
     const matBtn = document.getElementById('btn-material');
+    const cycleBtn = document.getElementById('btn-cycle');
     const viewBtn = document.getElementById('btn-view');
     const heroMeta = document.getElementById('hero-meta');
     const caption = document.getElementById('caption');
@@ -804,6 +822,7 @@ async function switchRenderMode(targetMode, reason = '') {
         matBtn.style.display = '';
         matBtn.textContent = MATERIALS[state.materialMode];
       }
+      if (cycleBtn) cycleBtn.style.visibility = 'hidden';
       heroMeta?.classList.add('hidden');
       caption?.classList.remove('hidden');
       labRow?.classList.remove('hidden');
@@ -827,6 +846,7 @@ async function switchRenderMode(targetMode, reason = '') {
       if (modeBtn) { modeBtn.style.visibility = ''; modeBtn.textContent = '3D Mode'; }
       if (studioBtn) studioBtn.style.visibility = 'hidden';
       if (matBtn) matBtn.style.visibility = 'hidden';
+      if (cycleBtn) cycleBtn.style.visibility = 'hidden';
       heroMeta?.classList.remove('hidden');
       caption?.classList.add('hidden');
       labRow?.classList.add('hidden');
@@ -851,6 +871,10 @@ async function switchRenderMode(targetMode, reason = '') {
         matBtn.style.visibility = '';
         matBtn.style.display = '';
         matBtn.textContent = MATERIALS[state.materialMode];
+      }
+      if (cycleBtn) {
+        cycleBtn.style.visibility = '';
+        cycleBtn.classList.toggle('active', state.autoCycle);
       }
       heroMeta?.classList.remove('hidden');
       caption?.classList.add('hidden');
@@ -1617,6 +1641,21 @@ async function startWebGPU3D(canvas, myGen) {
 
     if (!state.paused) {
       state.elapsed += dt;
+      // Optional Auto-Cycle mode: rotates through all 15 (studio x material) pairings every 25 s.
+      if (state.autoCycle) {
+        state.cycleTimer += dt;
+        if (state.cycleTimer >= 25.0) {
+          state.cycleTimer = 0;
+          state.studioMode = (state.studioMode + 1) % STUDIOS.length;
+          state.materialMode = (state.materialMode + 1) % MATERIALS.length;
+          if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
+          const sBtn = document.getElementById('btn-studio');
+          if (sBtn) sBtn.textContent = STUDIOS[state.studioMode];
+          const mBtn = document.getElementById('btn-material');
+          if (mBtn) mBtn.textContent = MATERIALS[state.materialMode];
+          state.dirty = true;
+        }
+      }
       // Grow the next unique live Reiter crystal gently on the GPU after startup settles.
       if (state.reiterGrower && state.elapsed > 1.5 && state.reiterQueue.length < 2) {
         const grown = state.reiterGrower.tick(4);

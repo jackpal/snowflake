@@ -792,39 +792,39 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
     let edge_var = 0.065 + 0.22 * pow(1.0 - cos_i, 2.0) + f32(bounce) * 0.05;
     let r_dir = reflect(dir, n);
 
-    // Material Mode 1: Opaque Silvery Metal (polished chrome + satin sheen + self-shadowing + sparkles)
+    // Material Mode 1: Opaque Silvery Metal (bright cloudless blue sky ambient + warm yellow sunlight highlights)
     if (u.material_mode == 1u) {
       let ao = calc_ao_3d(p, n);
       let sh = calc_soft_shadow_3d(p + n * 0.008, u.light_dir);
       let env_sharp = eval_environment(r_dir, u.studio_mode, edge_var * 0.65);
-      let env_satin = eval_environment(r_dir, u.studio_mode, edge_var + 0.28);
+      let sky_blue = mix(vec3<f32>(0.24, 0.54, 1.18), vec3<f32>(0.58, 0.88, 1.55), r_dir.y * 0.5 + 0.5);
+      let sun_sharp = vec3<f32>(7.2, 5.8, 1.8) * spec_lobe_aa(r_dir, u.light_dir, 42.0, edge_var * 0.55);
+      let sun_satin = vec3<f32>(2.4, 1.9, 0.55) * spec_lobe_aa(r_dir, u.light_dir, 7.5, edge_var + 0.14);
       let f0 = vec3<f32>(0.90, 0.94, 0.99);
       let x = clamp(1.0 - cos_i, 0.0, 1.0);
       let x5 = x * x * x * x * x;
       let fresnel = f0 + (vec3<f32>(1.0) - f0) * x5;
-      let gi_sky = mix(vec3<f32>(0.10, 0.14, 0.22), vec3<f32>(0.42, 0.48, 0.58), n.y * 0.5 + 0.5);
-      let rim = pow(1.0 - cos_i, 3.0) * vec3<f32>(1.4, 1.55, 1.8) * ao;
-      let spk = snow_sparkle_3d(p, n, -dir, u.light_dir, 46.0) * vec3<f32>(5.5, 5.8, 6.4) * sh;
-      let col = (fresnel * (env_sharp * 0.68 + env_satin * 0.36) * mix(0.45, 1.0, sh) + gi_sky * 0.55) * ao + rim * 0.42 + spk;
+      let rim = pow(1.0 - cos_i, 2.8) * vec3<f32>(0.75, 1.15, 1.85) * ao;
+      let spk = snow_sparkle_3d(p, n, -dir, u.light_dir, 46.0) * vec3<f32>(7.5, 6.2, 2.2) * sh;
+      let col = (fresnel * (sky_blue * 0.95 + env_sharp * 0.25 + (sun_sharp + sun_satin) * mix(0.32, 1.0, sh))) * mix(0.42, 1.0, ao) + rim * 0.45 + spk;
       return vec4<f32>(col, 1.0);
     }
 
-    // Material Mode 2: Opaque Matte White Powdered Snow in Bright Sunlight (GI + soft self-shadowing + diamond dust)
+    // Material Mode 2: Opaque Matte White Powdered Snow in Bright Cloudless Sunlight (vivid blue sky GI + self-shadowing)
     if (u.material_mode == 2u) {
       let ao = calc_ao_3d(p, n);
       let sh = calc_soft_shadow_3d(p + n * 0.008, u.light_dir);
       let ndl_raw = dot(n, u.light_dir);
-      let wrap_diff = clamp((ndl_raw + 0.24) / 1.24, 0.0, 1.0);
-      let sun_col = select(vec3<f32>(1.72, 1.66, 1.56), vec3<f32>(1.45, 1.52, 1.60), u.studio_mode == 2u);
-      let sky_gi = mix(vec3<f32>(0.16, 0.25, 0.44), vec3<f32>(0.44, 0.60, 0.88), n.y * 0.5 + 0.5);
-      let bounce_gi = vec3<f32>(0.22, 0.24, 0.28) * (1.0 - ao) * (0.35 + 0.65 * wrap_diff);
-      let studio_tint = select(vec3<f32>(0.0), eval_environment(n, u.studio_mode, 0.55) * 0.055, u.studio_mode == 3u || u.studio_mode == 4u);
-      let sss_rim = pow(1.0 - cos_i, 2.4) * (0.28 + 0.55 * max(0.0, dot(-dir, -u.light_dir) * 0.5 + 0.5)) * vec3<f32>(0.95, 0.98, 1.08);
-      let spk = snow_sparkle_3d(p, n, -dir, u.light_dir, 58.0) * vec3<f32>(6.8, 7.2, 8.2) * (0.35 + 0.65 * sh);
-      let albedo = vec3<f32>(0.94, 0.97, 1.00);
-      let direct = albedo * sun_col * wrap_diff * mix(0.26, 1.0, sh) * mix(0.62, 1.0, ao);
-      let indirect = albedo * (sky_gi * ao + bounce_gi + studio_tint);
-      return vec4<f32>(direct + indirect + sss_rim * 0.36 + spk, 1.0);
+      let wrap_diff = clamp((ndl_raw + 0.22) / 1.22, 0.0, 1.0);
+      let sun_col = vec3<f32>(2.15, 1.96, 1.62);
+      let sky_gi = mix(vec3<f32>(0.30, 0.58, 1.18), vec3<f32>(0.58, 0.88, 1.48), n.y * 0.5 + 0.5);
+      let bounce_gi = vec3<f32>(0.24, 0.36, 0.62) * (1.0 - ao) * (0.35 + 0.65 * wrap_diff);
+      let sss_rim = pow(1.0 - cos_i, 2.4) * (0.30 + 0.55 * max(0.0, dot(-dir, -u.light_dir) * 0.5 + 0.5)) * vec3<f32>(0.85, 0.96, 1.18);
+      let spk = snow_sparkle_3d(p, n, -dir, u.light_dir, 58.0) * vec3<f32>(7.4, 7.2, 6.4) * (0.35 + 0.65 * sh);
+      let albedo = vec3<f32>(0.96, 0.98, 1.00);
+      let direct = albedo * sun_col * wrap_diff * mix(0.18, 1.0, sh) * mix(0.58, 1.0, ao);
+      let indirect = albedo * (sky_gi * mix(0.55, 1.0, ao) + bounce_gi);
+      return vec4<f32>(direct + indirect + sss_rim * 0.32 + spk, 1.0);
     }
 
     let n1 = select(1.0, N_GREEN, inside);
@@ -918,7 +918,10 @@ fn shade_sample(uv: vec2<f32>, aspect: f32) -> vec4<f32> {
 
   let res = trace_crystal_ray(ro, rd);
   let df = select(clamp(u.depth_fade, 0.0, 1.0), 1.0, u.depth_fade <= 0.001);
-  return vec4<f32>(res.rgb * mix(0.62, 1.0, df), res.a * df);
+  // Keep Silver and Snow materials 100% opaque on both hero and background flakes.
+  let out_a = select(res.a * df, select(0.0, 1.0, res.a > 0.01), u.material_mode != 0u);
+  let rgb_mul = select(mix(0.62, 1.0, df), mix(0.78, 1.0, df), u.material_mode != 0u);
+  return vec4<f32>(res.rgb * rgb_mul, out_a);
 }
 
 @fragment
