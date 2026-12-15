@@ -818,7 +818,7 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
       return vec4<f32>(col, 1.0);
     }
 
-    // Material Mode 2: Opaque Matte White Powdered Snow in Bright Cloudless Sunlight (vivid blue sky GI + self-shadowing)
+    // Material Mode 2: Opaque Matte White Powdered Snow in Bright Cloudless Sunlight (crisp sunlit ridges + deep blue sky shadows)
     if (u.material_mode == 2u) {
       var ao = 1.0;
       var sh = 1.0;
@@ -826,19 +826,19 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
         ao = calc_ao_3d(p, n);
         sh = calc_soft_shadow_3d(p + n * 0.008, u.light_dir);
       } else {
-        ao = clamp(1.0 - max(0.0, 0.032 - map_crystal(p + n * 0.032).x) * 12.0, 0.42, 1.0);
+        ao = clamp(1.0 - max(0.0, 0.032 - map_crystal(p + n * 0.032).x) * 12.0, 0.35, 1.0);
       }
       let ndl_raw = dot(n, u.light_dir);
-      let wrap_diff = clamp((ndl_raw + 0.22) / 1.22, 0.0, 1.0);
-      let sun_col = vec3<f32>(2.15, 1.96, 1.62);
-      let sky_gi = mix(vec3<f32>(0.30, 0.58, 1.18), vec3<f32>(0.58, 0.88, 1.48), n.y * 0.5 + 0.5);
-      let bounce_gi = vec3<f32>(0.24, 0.36, 0.62) * (1.0 - ao) * (0.35 + 0.65 * wrap_diff);
-      let sss_rim = pow(1.0 - cos_i, 2.4) * (0.30 + 0.55 * max(0.0, dot(-dir, -u.light_dir) * 0.5 + 0.5)) * vec3<f32>(0.85, 0.96, 1.18);
-      let spk = snow_sparkle_3d(p, n, -dir, u.light_dir, 58.0) * vec3<f32>(7.4, 7.2, 6.4) * (0.35 + 0.65 * sh);
+      let key_diff = clamp((ndl_raw + 0.06) / 1.06, 0.0, 1.0);
+      let ao_c = pow(clamp(ao, 0.0, 1.0), 1.45);
+      let sun_col = vec3<f32>(0.76, 0.72, 0.62);
+      let sky_gi = mix(vec3<f32>(0.06, 0.17, 0.44), vec3<f32>(0.14, 0.30, 0.62), n.y * 0.5 + 0.5);
+      let sss_rim = pow(1.0 - cos_i, 2.8) * (0.25 + 0.55 * max(0.0, dot(-dir, -u.light_dir) * 0.5 + 0.5)) * vec3<f32>(0.42, 0.52, 0.72);
+      let spk = snow_sparkle_3d(p, n, -dir, u.light_dir, 60.0) * vec3<f32>(3.4, 3.2, 2.8) * (0.15 + 0.85 * sh);
       let albedo = vec3<f32>(0.96, 0.98, 1.00);
-      let direct = albedo * sun_col * wrap_diff * mix(0.18, 1.0, sh) * mix(0.58, 1.0, ao);
-      let indirect = albedo * (sky_gi * mix(0.55, 1.0, ao) + bounce_gi);
-      return vec4<f32>(direct + indirect + sss_rim * 0.32 + spk, 1.0);
+      let direct = albedo * sun_col * key_diff * mix(0.06, 1.0, sh) * mix(0.24, 1.0, ao_c);
+      let indirect = albedo * sky_gi * mix(0.32, 1.0, ao_c);
+      return vec4<f32>(direct + indirect + sss_rim * 0.22 + spk, 1.0);
     }
 
     let n1 = select(1.0, N_GREEN, inside);

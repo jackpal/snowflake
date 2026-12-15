@@ -42,7 +42,7 @@ export async function initWebGPU(canvas) {
   return { adapter, device, context, format, hdrMode, hdrCompactFormat };
 }
 
-export const SHADER_VERSION = '36';
+export const SHADER_VERSION = '37';
 
 export async function loadShaderModule(device, url) {
   const sep = url.includes('?') ? '&' : '?';

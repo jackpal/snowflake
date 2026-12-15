@@ -18,12 +18,12 @@ import {
   createHiResPipeline,
   uploadHiResTexture,
   createPostPipeline,
-} from './gpu.js?v=36';
+} from './gpu.js?v=37';
 import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=36';
 import { ReiterGrower } from './reiter_grower.js?v=8';
-import { mountLab } from './lab.js?v=60';
+import { mountLab } from './lab.js?v=61';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
 const MATERIALS = ['Mixed', 'Pure Ice', 'Silver', 'Snow'];
