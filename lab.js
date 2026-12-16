@@ -23,7 +23,7 @@ import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './c
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { ReiterGrower } from './reiter_grower.js?v=8';
 
-const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
+const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Holiday Neon'];
 const MATERIALS = ['Mixed', 'Pure Ice', 'Silver', 'Snow'];
 const TARGET_FPS = 30; // Locked at 30 Hz across desktop and iOS for cool, steady rendering.
 

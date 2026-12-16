@@ -23,9 +23,9 @@ import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=36';
 import { ReiterGrower } from './reiter_grower.js?v=8';
-import { mountLab } from './lab.js?v=61';
+import { mountLab } from './lab.js?v=62';
 
-const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Gemini Neon'];
+const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Holiday Neon'];
 const MATERIALS = ['Mixed', 'Pure Ice', 'Silver', 'Snow'];
 const MATERIAL_KEYS = ['mixed', 'ice', 'silver', 'snow'];
 const CYCLE_MODES = ['off', 'backdrop', 'material', 'both'];
