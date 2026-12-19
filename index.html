@@ -112,6 +112,10 @@
       background: #d97706;
       box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.24);
     }
+    #btn-stage.active::before {
+      background: #38bdf8;
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.24);
+    }
     /* Unobtrusive 2px perimeter progress rim on active Cycle and Music buttons. */
     .pill.progress-rim.active::after {
       content: '';
@@ -133,6 +137,7 @@
     #btn-cycle    { --rim-color: #38bdf8; min-width: 108px; }
     #btn-mode     { min-width: 68px; }
     #btn-pause    { min-width: 82px; }
+    #btn-stage    { min-width: 132px; }
     #btn-fs       { min-width: 86px; }
     #btn-music    { --rim-color: #34d399; min-width: 82px; }
     #btn-voice    { min-width: 92px; }
@@ -177,6 +182,7 @@
       .pill { min-height: 38px; padding: 8px 12px; font-size: 12.5px; }
       #btn-view { min-width: 104px; padding: 8px 11px; font-size: 12px; }
       #btn-studio { min-width: 128px; }
+      #btn-stage { min-width: 118px; }
       .kbd-hint { display: none; }
       .caption { max-width: 100%; }
     }
@@ -245,16 +251,17 @@
         <div id="tray-playback" class="tray">
           <button id="btn-pause" class="pill toggle" aria-pressed="false" title="Pause drift (Space)">Pause</button>
           <button id="btn-fps" class="pill" title="Cycle frame rate (supported native Hz)">30 Hz</button>
+          <button id="btn-stage" class="pill toggle" aria-pressed="false" title="Synchronized music choreography: Off / Gentle / Theatrical (K)">Stage: Off</button>
           <button id="btn-mode" class="pill" title="Toggle 2D Canvas fallback mode (2)">2D</button>
           <button id="btn-fs" class="pill" title="Fullscreen (F)">Fullscreen</button>
         </div>
       </div>
 
-      <div id="kbd-hint" class="meta kbd-hint">Move mouse for controls · M studio · C material · T cycle · L lab · 2 2D/3D · U music · E engine · V voice · P prev · N next · Space pause · F fullscreen · H hide UI</div>
+      <div id="kbd-hint" class="meta kbd-hint">Move mouse for controls · M studio · C material · T cycle · K stage · L lab · 2 2D/3D · U music · E engine · V voice · P prev · N next · Space pause · F fullscreen · H hide UI</div>
     </div>
   </div>
 
   <script>window.__SNOWFLAKE_UNIFIED_SPA__ = true;</script>
-  <script type="module" src="./ambient.js?v=98"></script>
+  <script type="module" src="./ambient.js?v=99"></script>
 </body>
 </html>

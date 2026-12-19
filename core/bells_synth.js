@@ -40,6 +40,64 @@ export class BellsPlayer {
     this.bassIdx = 0;
     this.bassNextTime = 0;
     this.intermissionUntil = 0;
+
+    // Synchronized Stage choreography snapshot state (latency-compensated).
+    this._showEpoch = 0;
+    this._showEvents = [];
+    this._showLeadEnv = 0;
+    this._showDuetEnv = 0;
+    this._showBassEnv = 0;
+    this._showAccentEnv = 0;
+    this._showLeadMidi = 67;
+    this._showBassMidi = 48;
+    this._showLeadStrikeSeq = 0;
+    this._showDuetStrikeSeq = 0;
+    this._showLastAudibleTime = 0;
+  }
+
+  _resetShowEnvs(bumpEpoch = false) {
+    if (bumpEpoch) this._showEpoch = (this._showEpoch + 1) >>> 0;
+    this._showEvents = [];
+    this._showLeadEnv = 0;
+    this._showDuetEnv = 0;
+    this._showBassEnv = 0;
+    this._showAccentEnv = 0;
+  }
+
+  _pushShowEvent(time, kind, vel, midi) {
+    const ev = {time, kind, vel, midi};
+    const arr = this._showEvents;
+    let i = arr.length;
+    while (i > 0 && arr[i - 1].time > time) i--;
+    arr.splice(i, 0, ev);
+    if (arr.length > 256) arr.splice(0, arr.length - 256);
+  }
+
+  _audibleAudioTime() {
+    const ctx = this.ctx;
+    if (!ctx) return 0;
+    const outLat = typeof ctx.outputLatency === 'number' &&
+            Number.isFinite(ctx.outputLatency) && ctx.outputLatency > 0 ?
+        ctx.outputLatency :
+        0;
+    const baseLat = typeof ctx.baseLatency === 'number' &&
+            Number.isFinite(ctx.baseLatency) && ctx.baseLatency > 0 ?
+        ctx.baseLatency :
+        0;
+    if (typeof ctx.getOutputTimestamp === 'function') {
+      try {
+        const ts = ctx.getOutputTimestamp();
+        if (ts && Number.isFinite(ts.contextTime) && ts.contextTime > 0 &&
+            Number.isFinite(ts.performanceTime) && ts.performanceTime > 0) {
+          const dt = Math.max(
+              -0.15,
+              Math.min(0.15, (performance.now() - ts.performanceTime) * 0.001));
+          return Math.max(0, ts.contextTime + dt);
+        }
+      } catch (_) {
+      }
+    }
+    return Math.max(0, ctx.currentTime - (outLat + baseLat));
   }
 
   _ensureAudio() {
@@ -149,6 +207,7 @@ export class BellsPlayer {
   }
 
   _startTrack(now) {
+    this._resetShowEnvs(true);
     this._silenceMusic();
     const carol = this._currentCarol();
     const melodyBeats = (carol.melody || []).reduce((acc, [, b]) => acc + b, 0);
@@ -193,7 +252,10 @@ export class BellsPlayer {
     const oldScale = this._tempoScale(oldVoice);
     const newScale = this._tempoScale(nextVoice);
     this.voice = nextVoice;
-    if (this.playing && oldVoice !== nextVoice) this._silenceMusic();
+    if (this.playing && oldVoice !== nextVoice) {
+      this._resetShowEnvs(true);
+      this._silenceMusic();
+    }
     if (this.playing && this.ctx && this.intermissionUntil === 0 &&
         oldScale !== newScale) {
       const now = this.ctx.currentTime;
@@ -216,7 +278,10 @@ export class BellsPlayer {
         'gm';
     const changed = this.engineMode !== next;
     this.engineMode = next;
-    if (changed && this.playing) this._silenceMusic();
+    if (changed && this.playing) {
+      this._resetShowEnvs(true);
+      this._silenceMusic();
+    }
     if (next === 'gm') {
       this._ensureGmBank();
       this._ensureMidiPack();
@@ -940,10 +1005,19 @@ export class BellsPlayer {
         const isDrum = n.ch === 9;
         const scale =
             isDrum ? 0.34 : (n.ch === 0 ? 0.46 : (n.ch === 4 ? 0.40 : 0.32));
+        const noteTime = this.trackStartTime + n.timeSec;
         this._strikeGm(
-            eff, n.midi, this.trackStartTime + n.timeSec, n.durSec, n.vel,
-            n.pan * 0.5, this._gmCutoffHz(eff, isDrum), scale, n.ch === 4,
-            n.ch === 0);
+            eff, n.midi, noteTime, n.durSec, n.vel, n.pan * 0.5,
+            this._gmCutoffHz(eff, isDrum), scale, n.ch === 4, n.ch === 0);
+        if (n.ch === 0) {
+          this._pushShowEvent(noteTime, 'lead', n.rawVel, n.midi);
+        } else if (n.ch === 1) {
+          this._pushShowEvent(noteTime, 'duet', n.rawVel, n.midi);
+        } else if (n.ch === 4) {
+          this._pushShowEvent(noteTime, 'bass', n.rawVel, n.midi);
+        } else if (n.ch === 5 || n.ch === 9) {
+          this._pushShowEvent(noteTime, 'accent', n.rawVel, n.midi);
+        }
       }
       if (this.midiCursor >= this.midiNotes.length &&
           now >= this.trackStartTime + this.midiDurationSec) {
@@ -973,12 +1047,16 @@ export class BellsPlayer {
             this._metricVelocity(this.melodyBeatPos, carol.meter, midi) *
             phraseMul;
         this._strikeRoleNote(midi, this.melodyNextTime, dur, vel, false, 0);
+        this._pushShowEvent(this.melodyNextTime, 'lead', vel, midi);
         const m = carol.meter || 4;
         const inBar = ((this.melodyBeatPos % m) + m) % m;
         if (fancy && this.voice === 'bells' && inBar < 0.08) {
           this._strikeRoleNote(
               Math.min(96, midi + 12), this.melodyNextTime, dur * 0.75,
               vel * 0.34, false, 4);
+          this._pushShowEvent(
+              this.melodyNextTime, 'accent', vel * 0.85,
+              Math.min(96, midi + 12));
         }
         // Gentle xylophone decrescendo roll on long held notes (> 1.45s) so pitch stays alive
         if (this.voice === 'xylophone' && dur > 1.45) {
@@ -1003,6 +1081,8 @@ export class BellsPlayer {
         const dur = beats * secPerBeat;
         const midi = noteToMidi(note);
         if (midi !== null) {
+          this._pushShowEvent(
+              this.bassNextTime, 'bass', 0.72 * phraseMul, midi);
           if (this.voice === 'xylophone' && beats >= 2.0) {
             // Music-box broken-chord arpeggio (root -> fifth -> octave ->
             // octave+third)
@@ -1072,6 +1152,7 @@ export class BellsPlayer {
   stop() {
     this.playing = false;
     this.paused = false;
+    this._resetShowEnvs(true);
     this._silenceMusic();
     if (this.schedTimer) {
       clearInterval(this.schedTimer);
@@ -1127,6 +1208,109 @@ export class BellsPlayer {
 
   currentTitle() {
     return this.playing ? this._currentCarol().title : '';
+  }
+
+  /**
+   * Returns a latency-compensated AudioShowSnapshot matching Apple's
+   * SnowflakeAudio for frame-accurate Stage choreography sync.
+   */
+  getShowSnapshot() {
+    const nowSec = performance.now() * 0.001;
+    const carol = this._currentCarol();
+    const songIdx = this.playlist[this.trackPos % this.playlist.length] ?? 0;
+    if (!this.playing || !this.ctx || !carol) {
+      return {
+        epoch: this._showEpoch,
+        songEpoch: this._showEpoch,
+        trackIndex: songIdx,
+        songIndex: songIdx,
+        trackTitle: carol?.title || '',
+        isPlaying: false,
+        isPaused: !!this.paused,
+        isIntermission: false,
+        isGM: false,
+        beat: 0,
+        beatsPerSecond: 0,
+        bpm: carol?.bpm || 120,
+        hostTimeSec: nowSec,
+        timeSec: nowSec,
+        leadEnv: 0,
+        duetEnv: 0,
+        bassEnv: 0,
+        accentEnv: 0,
+        leadMidi: this._showLeadMidi,
+        bassMidi: this._showBassMidi,
+        leadStrikeSeq: this._showLeadStrikeSeq,
+        duetStrikeSeq: this._showDuetStrikeSeq,
+      };
+    }
+
+    const audible = this._audibleAudioTime();
+    const dt = Math.max(0, Math.min(0.1, audible - this._showLastAudibleTime));
+    this._showLastAudibleTime = audible;
+    const envDecay = Math.exp(-dt * 7.0);
+    this._showLeadEnv *= envDecay;
+    this._showDuetEnv *= envDecay;
+    this._showBassEnv *= envDecay;
+    this._showAccentEnv *= envDecay;
+
+    let consumeCount = 0;
+    while (consumeCount < this._showEvents.length &&
+           this._showEvents[consumeCount].time <= audible) {
+      const ev = this._showEvents[consumeCount++];
+      if (audible - ev.time > 0.5) continue;
+      if (ev.kind === 'lead') {
+        this._showLeadEnv = Math.max(this._showLeadEnv, ev.vel);
+        this._showLeadMidi = ev.midi;
+        this._showLeadStrikeSeq = (this._showLeadStrikeSeq + 1) >>> 0;
+      } else if (ev.kind === 'duet') {
+        this._showDuetEnv = Math.max(this._showDuetEnv, ev.vel);
+        this._showDuetStrikeSeq = (this._showDuetStrikeSeq + 1) >>> 0;
+      } else if (ev.kind === 'bass') {
+        this._showBassEnv = Math.max(this._showBassEnv, ev.vel);
+        this._showBassMidi = ev.midi;
+      } else if (ev.kind === 'accent') {
+        this._showAccentEnv = Math.max(this._showAccentEnv, ev.vel);
+      }
+    }
+    if (consumeCount > 0) {
+      this._showEvents.splice(0, consumeCount);
+    }
+
+    const isGM =
+        this.engineMode === 'gm' && !!this.gmBank && this.midiNotes.length > 0;
+    const isIntermission = this.intermissionUntil > 0;
+    const effBpm = isGM ? carol.bpm : carol.bpm * this._tempoScale(this.voice);
+    const bps = effBpm / 60.0;
+    const startT = this.trackStartTime || audible;
+    const beat = Math.max(0, (audible - startT) * bps);
+    const activeBps =
+        this.playing && !this.paused && !isIntermission ? bps : 0.0;
+
+    return {
+      epoch: this._showEpoch,
+      songEpoch: this._showEpoch,
+      trackIndex: songIdx,
+      songIndex: songIdx,
+      trackTitle: carol.title,
+      isPlaying: this.playing,
+      isPaused: !!this.paused,
+      isIntermission,
+      isGM,
+      beat,
+      beatsPerSecond: activeBps,
+      bpm: effBpm,
+      hostTimeSec: nowSec,
+      timeSec: nowSec,
+      leadEnv: this._showLeadEnv,
+      duetEnv: this._showDuetEnv,
+      bassEnv: this._showBassEnv,
+      accentEnv: this._showAccentEnv,
+      leadMidi: this._showLeadMidi,
+      bassMidi: this._showBassMidi,
+      leadStrikeSeq: this._showLeadStrikeSeq,
+      duetStrikeSeq: this._showDuetStrikeSeq,
+    };
   }
 
   progress() {

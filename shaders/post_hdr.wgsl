@@ -13,7 +13,7 @@ struct PostUniforms {
   bloom_strength: f32,
   bloom_threshold: f32,
   blur_scale: f32,
-  pad0: f32,
+  temp_shift: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: PostUniforms;
@@ -124,7 +124,16 @@ fn agx_tonemap(color: vec3<f32>) -> vec3<f32> {
 fn fs_compose(in: VsOut) -> @location(0) vec4<f32> {
   let scene = textureSampleLevel(tex_a, lin_samp, in.uv, 0.0).rgb;
   let bloom = textureSampleLevel(tex_b, lin_samp, in.uv, 0.0).rgb;
-  let hdr = (scene + bloom * u.bloom_strength) * u.exposure;
+  var hdr = (scene + bloom * u.bloom_strength) * u.exposure;
+  if (abs(u.temp_shift) > 0.001) {
+    let temp = clamp(u.temp_shift, -1.0, 1.0);
+    let tint = select(
+      mix(vec3<f32>(1.0), vec3<f32>(0.84, 0.96, 1.18), -temp),
+      mix(vec3<f32>(1.0), vec3<f32>(1.18, 1.02, 0.80), temp),
+      temp >= 0.0,
+    );
+    hdr = hdr * tint;
+  }
 
   if (u.hdr_mode == 1u) {
     return vec4<f32>(max(hdr, vec3<f32>(0.0)), 1.0);

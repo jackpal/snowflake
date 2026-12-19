@@ -20,32 +20,50 @@ export const HABITS = [
   { kind: 10, code: 'R1', name: 'Plate-Tipped Rimed Star', desc: 'Multi-stage history: stellar arms capped with hex plates & frozen rime droplets.' },
 ];
 
+export const STAR_HABIT_KINDS = [4, 5, 6, 9, 10];
+export const SCULPTURAL_HABIT_KINDS = [0, 1, 2, 3, 7, 8];
+export const SCULPTURAL_KIND_SET = new Set(SCULPTURAL_HABIT_KINDS);
+
+function pickFrom(arr, rng = null) {
+  if (!arr.length) return 4;
+  const idx = rng ? rng.nextInt(0, arr.length - 1) :
+                    Math.floor(Math.random() * arr.length);
+  return arr[idx];
+}
+
 /**
  * Compile a seed (integer or string) + optional forced habit kind into a
  * GPU-ready DNA struct matching RenderUniforms.dna0 / dna1 (2 x vec4<f32>).
+ * When forcedKind is omitted, weights ~78% toward lacy star habits.
  */
 export function generateCrystalDna(seed, forcedKind = null) {
   const seedBig = typeof seed === 'bigint' ? seed : BigInt(seed);
   const rng = new SeededRng(seedBig);
-  const habit = forcedKind !== null
-    ? HABITS.find((h) => h.kind === forcedKind) || HABITS[0]
-    : HABITS[rng.nextInt(0, HABITS.length - 1)];
+  let habit;
+  if (forcedKind !== null) {
+    habit = HABITS.find((h) => h.kind === forcedKind) || HABITS[0];
+  } else {
+    const pool =
+        rng.nextFloat() < 0.78 ? STAR_HABIT_KINDS : SCULPTURAL_HABIT_KINDS;
+    const pickedKind = pickFrom(pool, rng);
+    habit = HABITS.find((h) => h.kind === pickedKind) || HABITS[4];
+  }
 
   const r = (lo, hi) => lo + rng.nextFloat() * (hi - lo);
 
   // dna0 = (core_radius, arm_thickness, cavity_scale, branch_density)
   // dna1 = (branch_spread, taper_power, seed_phase, asym_strength)
   const dna0 = [
-    r(0.76, 1.24), // core / shaft radius multiplier
-    r(0.72, 1.32), // basal plate / wall thickness multiplier
-    r(0.60, 1.35), // cavity / hollow depth multiplier
-    r(0.70, 1.30), // branch count / density factor
+    r(0.72, 1.28),  // core / shaft radius multiplier
+    r(0.70, 1.35),  // basal plate / wall thickness multiplier
+    r(0.58, 1.38),  // cavity / hollow depth multiplier
+    r(0.55, 1.45),  // branch count / density factor
   ];
   const dna1 = [
-    r(0.65, 1.40), // secondary branch spread / length factor
-    r(0.55, 1.15), // fern envelope taper power
-    r(0.0, 100.0), // deterministic per-branch variation phase
-    r(0.0, 1.0),   // subtle micro-variation parameter
+    r(0.65, 1.40),  // secondary branch spread / length factor
+    r(0.48, 1.45),  // fern envelope taper power
+    r(0.0, 100.0),  // deterministic per-branch variation phase
+    r(0.0, 1.0),    // subtle micro-variation parameter
   ];
 
   const seedHex = (seedBig & 0xffffffffn).toString(16).toUpperCase().padStart(8, '0');
@@ -56,6 +74,60 @@ export function generateCrystalDna(seed, forcedKind = null) {
     dna0,
     dna1,
   };
+}
+
+/**
+ * Generate a random lacy star crystal DNA, avoiding any habit kinds in
+ * `excluding`.
+ */
+export function generateRandomStarDna(excluding = null) {
+  const avail = excluding ? STAR_HABIT_KINDS.filter((k) => !excluding.has(k)) :
+                            STAR_HABIT_KINDS;
+  const pick = pickFrom(avail.length > 0 ? avail : STAR_HABIT_KINDS);
+  return generateCrystalDna(randomCrystalSeed(), pick);
+}
+
+/**
+ * Mood-aware crystal casting for Stage choreography: weighted ~82% toward lacy
+ * star habits and deduplicated against currently active habit kinds.
+ */
+export function generateCrystalDnaForMood(
+    mood = '',
+    slotRank = 0,
+    allowSculptural = true,
+    excluding = null,
+) {
+  if (typeof mood === 'string' && mood.startsWith('wtk_')) {
+    // We Three Kings: blazing 12-branched twin star (6) + 3 distinct
+    // sculptural/3D gifts (Capped Hollow Column 2, Double Plate 7, Spatial
+    // Radiating Dendrite 9) + lacy stars.
+    const cast = [6, 2, 7, 9, 10, 4, 5];
+    return generateCrystalDna(
+        randomCrystalSeed(), cast[Math.abs(slotRank) % cast.length]);
+  }
+
+  let preferredStars;
+  switch (mood) {
+    case 'stillness':
+    case 'lullaby':
+      preferredStars = [4, 5, 10, 6];
+      break;
+    case 'clockwork':
+      preferredStars = [6, 4, 9, 5];
+      break;
+    case 'cathedral':
+      preferredStars = [5, 6, 9, 10, 4];
+      break;
+    default:
+      preferredStars = STAR_HABIT_KINDS;
+      break;
+  }
+
+  const useSculptural = allowSculptural && Math.random() < 0.18;
+  const pool = useSculptural ? SCULPTURAL_HABIT_KINDS : preferredStars;
+  const avail = excluding ? pool.filter((k) => !excluding.has(k)) : pool;
+  const pick = pickFrom(avail.length > 0 ? avail : STAR_HABIT_KINDS);
+  return generateCrystalDna(randomCrystalSeed(), pick);
 }
 
 /** Generate a fresh random 32-bit crystal seed as BigInt. */

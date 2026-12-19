@@ -7,12 +7,14 @@
  * - Uses per-flake scissor rects + per-slot uniform buffers for locked 30 fps on high-DPR displays.
  */
 
-import {BellsPlayer} from './core/bells_synth.js?v=47';
-import {generateCrystalDna, HABITS, randomCrystalSeed} from './core/crystal_dna.js?v=8';
+import {BellsPlayer} from './core/bells_synth.js?v=48';
+import {generateCrystalDna, generateCrystalDnaForMood, HABITS, randomCrystalSeed, SCULPTURAL_HABIT_KINDS, SCULPTURAL_KIND_SET, STAR_HABIT_KINDS,} from './core/crystal_dna.js?v=9';
+import {ShowDirector, STAGE_LABELS, STAGE_MODES} from './core/show_director.js?v=1';
+import {quatSlerp} from './core/show_performance.js?v=1';
 import {quatFromAxisAngle, quatMul, quatNormalize} from './core/trackball.js?v=5';
 
-import {createBackdropPipeline, createBlitPipeline, createCrystalPipeline, createHdrTarget, createHiResPipeline, createNeonBackdropPipeline, createPostPipeline, initWebGPU, loadShaderModule, uploadHiResTexture,} from './gpu.js?v=37';
-import {mountLab} from './lab.js?v=66';
+import {createBackdropPipeline, createBlitPipeline, createCrystalPipeline, createHdrTarget, createHiResPipeline, createNeonBackdropPipeline, createPostPipeline, initWebGPU, loadShaderModule, uploadHiResTexture,} from './gpu.js?v=38';
+import {mountLab} from './lab.js?v=67';
 import {ReiterGrower} from './reiter_grower.js?v=9';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Holiday Neon'];
@@ -43,6 +45,7 @@ function saveSettings() {
       musicVoice: state.bells?.voice || state.savedVoice || 'orchestra',
       musicEngine: state.bells?.engineMode || state.savedEngine || 'gm',
       targetFps: state.preferredFps || DEFAULT_FPS,
+      stageMode: state.stageMode || 'off',
       audioDefaultsV2: true,
     }));
   } catch (_) {}
@@ -99,6 +102,18 @@ const state = {
   backdropTarget: null,
   reiterGrower: null,
   reiterQueue: [],
+  reiterPool: [],
+  reiterPoolCursor: 0,
+  stageMode: STAGE_MODES.includes(initialSettings.stageMode) ?
+      initialSettings.stageMode :
+      'off',
+  savedStudioBeforeStage: 3,
+  savedMaterialBeforeStage: 0,
+  showDirector: new ShowDirector(),
+  showDataPromise: null,
+  reduceMotionQuery: typeof window !== 'undefined' && window.matchMedia ?
+      window.matchMedia('(prefers-reduced-motion: reduce)') :
+      null,
   activeMode: '3d',           // '3d' | '2d'
   activeView: 'screensaver',  // 'screensaver' | 'lab'
   labHandle: null,
@@ -108,6 +123,25 @@ const state = {
   switching: false,
   neonEnterTime: 0,
 };
+state.savedStudioBeforeStage = state.studioMode;
+state.savedMaterialBeforeStage = state.materialMode;
+
+function loadShowData() {
+  if (state.showDataPromise) return state.showDataPromise;
+  const url = new URL('./assets/carols_show.json?v=1', import.meta.url);
+  state.showDataPromise =
+      fetch(url)
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data) => {
+            if (data) state.showDirector.setShowData(data);
+            return data;
+          })
+          .catch((err) => {
+            console.error('Failed to fetch carols_show.json', err);
+            return null;
+          });
+  return state.showDataPromise;
+}
 
 function randomQuat() {
   const ax = Math.random() * 2 - 1;
@@ -167,18 +201,18 @@ function shuffle(arr) {
 
 function makeSlot(isHero, idx, device, hiresPipe, crystalPipe) {
   const uniformBuffer = device.createBuffer({
-    size: 80,
+    size: 96,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
-  const data = new ArrayBuffer(80);
+  const data = new ArrayBuffer(96);
   const f32 = new Float32Array(data);
   const u32 = new Uint32Array(data);
 
   const dnaUniformBuffer = device.createBuffer({
-    size: 112,
+    size: 128,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
-  const dnaData = new ArrayBuffer(112);
+  const dnaData = new ArrayBuffer(128);
   const dnaF32 = new Float32Array(dnaData);
   const dnaU32 = new Uint32Array(dnaData);
   const dnaBindGroup = crystalPipe.makeBindGroupWithBuffer(dnaUniformBuffer);
@@ -430,25 +464,27 @@ async function ensureTextureLoaded(device, meta) {
 }
 
 function releaseSlotLiveTex(slot) {
-  if (slot.liveTex) {
-    try { slot.liveTex.texture?.destroy?.(); } catch (_) {}
-    slot.liveTex = null;
+  const tex = slot.liveTex;
+  if (!tex) return;
+  slot.liveTex = null;
+  if (!tex._pooled) {
+    try {
+      tex.texture?.destroy?.();
+    } catch (_) {
+    }
+  } else if (
+      tex._evicted && !state.slots.some((s) => s.liveTex === tex) &&
+      !state.reiterQueue.includes(tex)) {
+    try {
+      tex.texture?.destroy?.();
+    } catch (_) {
+    }
   }
 }
 
-function assignDnaCrystal(slot, forcedKind = null) {
+function assignDnaObjToSlot(slot, dna, suppressHeroLabel = false) {
   releaseSlotLiveTex(slot);
-  let kind = forcedKind;
-  if (kind === null) {
-    const usedKinds = new Set();
-    for (const s of state.slots) {
-      if (s !== slot && s.kind === 'dna' && s.dna) usedKinds.add(s.dna.habit.kind);
-    }
-    const candidates = HABITS.filter((h) => !usedKinds.has(h.kind));
-    const pool = candidates.length > 0 ? candidates : HABITS;
-    kind = pool[Math.floor(Math.random() * pool.length)].kind;
-  }
-  const dna = generateCrystalDna(randomCrystalSeed(), kind);
+  const kind = dna.habit.kind;
   const isThick3D = kind === 1 || kind === 2 || kind === 3 || kind === 7 || kind === 9;
   slot.kind = 'dna';
   slot.dna = dna;
@@ -463,14 +499,33 @@ function assignDnaCrystal(slot, forcedKind = null) {
     cells: 0,
     isDna: true,
   };
-  if (slot.isHero) {
+  if (slot.isHero && !suppressHeroLabel) {
     const hm = document.getElementById('hero-meta');
     if (hm) hm.textContent = `${slot.meta.code} · ${slot.meta.name} · 3D DNA`;
   }
   state.dirty = true;
 }
 
-function assignLiveReiterCrystal(hiresPipe, slot, reiterObj) {
+function assignDnaCrystal(slot, forcedKind = null, suppressHeroLabel = false) {
+  let kind = forcedKind;
+  if (kind === null) {
+    const usedKinds = new Set();
+    for (const s of state.slots) {
+      if (s !== slot && s.kind === 'dna' && s.dna)
+        usedKinds.add(s.dna.habit.kind);
+    }
+    const poolKinds =
+        Math.random() < 0.78 ? STAR_HABIT_KINDS : SCULPTURAL_HABIT_KINDS;
+    const candidates = poolKinds.filter((k) => !usedKinds.has(k));
+    const pool = candidates.length > 0 ? candidates : poolKinds;
+    kind = pool[Math.floor(Math.random() * pool.length)];
+  }
+  assignDnaObjToSlot(
+      slot, generateCrystalDna(randomCrystalSeed(), kind), suppressHeroLabel);
+}
+
+function assignLiveReiterCrystal(
+    hiresPipe, slot, reiterObj, suppressHeroLabel = false) {
   releaseSlotLiveTex(slot);
   slot.kind = 'reiter';
   slot.dna = null;
@@ -484,11 +539,70 @@ function assignLiveReiterCrystal(hiresPipe, slot, reiterObj) {
     slot.bindGroup = null;
     slot.bindGroupTexId = null;
   }
-  if (slot.isHero) {
+  if (slot.isHero && !suppressHeroLabel) {
     const hm = document.getElementById('hero-meta');
     if (hm) hm.textContent = `${reiterObj.code} · ${reiterObj.name} · Live GPU`;
   }
   state.dirty = true;
+}
+
+/**
+ * Recasts a Stage-mode slot using the rolling GPU-grown Reiter pool (~78%) or
+ * deduplicated mood-weighted CrystalDNA (at most 1 sculptural habit at once
+ * except `wtk_`).
+ */
+function assignStageCrystal(
+    hiresPipe, slot, index, mood = '', keepStarOnly = false,
+    suppressHeroLabel = false) {
+  const usedDna = new Set();
+  const usedReiterIds = new Set();
+  let sculpturalCount = 0;
+  for (let j = 0; j < state.slots.length; j++) {
+    if (j === index) continue;
+    const other = state.slots[j];
+    if (other.kind === 'dna' && other.dna) {
+      usedDna.add(other.dna.habit.kind);
+      if (SCULPTURAL_KIND_SET.has(other.dna.habit.kind)) sculpturalCount++;
+    } else if (other.liveTex?.id) {
+      usedReiterIds.add(other.liveTex.id);
+    } else if (other.meta?.id) {
+      usedReiterIds.add(other.meta.id);
+    }
+  }
+
+  const isWtk = typeof mood === 'string' && mood.startsWith('wtk_');
+  const preferReiter = !isWtk && !keepStarOnly && Math.random() < 0.78;
+  if (preferReiter && state.reiterPool.length > 0) {
+    const count = state.reiterPool.length;
+    for (let offset = 0; offset < count; offset++) {
+      const candidate =
+          state.reiterPool[(state.reiterPoolCursor + offset) % count];
+      if (!usedReiterIds.has(candidate.id)) {
+        state.reiterPoolCursor = (state.reiterPoolCursor + offset + 1) % count;
+        assignLiveReiterCrystal(hiresPipe, slot, candidate, suppressHeroLabel);
+        return;
+      }
+    }
+    const fallback = state.reiterPool[state.reiterPoolCursor % count];
+    state.reiterPoolCursor = (state.reiterPoolCursor + 1) % count;
+    assignLiveReiterCrystal(hiresPipe, slot, fallback, suppressHeroLabel);
+    return;
+  }
+
+  if (keepStarOnly) {
+    const delicate = [4, 10, 5, 6];
+    const avail = delicate.filter((k) => !usedDna.has(k));
+    const pool = avail.length > 0 ? avail : delicate;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    assignDnaObjToSlot(
+        slot, generateCrystalDna(randomCrystalSeed(), pick), suppressHeroLabel);
+    return;
+  }
+
+  const rank = state.slots.length - 1 - index;
+  const allowSculptural = sculpturalCount < 1 || isWtk;
+  const dna = generateCrystalDnaForMood(mood, rank, allowSculptural, usedDna);
+  assignDnaObjToSlot(slot, dna, suppressHeroLabel);
 }
 
 async function assignNextCrystal(device, hiresPipe, slot, preferredKind = null) {
@@ -555,6 +669,20 @@ function updateCycleUI() {
   cycleBtn.classList.toggle('active', active);
   cycleBtn.setAttribute('aria-pressed', String(active));
   if (!active) cycleBtn.style.setProperty('--progress', '0');
+}
+
+function updateStageUI() {
+  const stageBtn = document.getElementById('btn-stage');
+  if (!stageBtn) return;
+  const active = state.stageMode !== 'off';
+  stageBtn.textContent = STAGE_LABELS[state.stageMode] || 'Stage: Off';
+  stageBtn.classList.toggle('active', active);
+  stageBtn.setAttribute('aria-pressed', String(active));
+  const canvas = document.getElementById('gpu-canvas');
+  if (canvas && state.activeView === 'screensaver' &&
+      state.activeMode === '3d') {
+    canvas.style.cursor = active ? 'default' : 'grab';
+  }
 }
 
 let lastRimUpdateMs = 0;
@@ -719,6 +847,42 @@ function bindUI() {
       bumpIdleChrome();
     });
   }
+  const stageBtn = document.getElementById('btn-stage');
+  if (stageBtn) {
+    updateStageUI();
+    stageBtn.addEventListener('click', () => {
+      const prev = state.stageMode;
+      const idx = Math.max(0, STAGE_MODES.indexOf(prev));
+      let next = STAGE_MODES[(idx + 1) % STAGE_MODES.length];
+      const reduceMotion = !!state.reduceMotionQuery?.matches;
+      if (next === 'theatrical' && reduceMotion) next = 'off';
+      state.stageMode = next;
+      if (prev === 'off' && next !== 'off') {
+        state.savedStudioBeforeStage = state.studioMode;
+        state.savedMaterialBeforeStage = state.materialMode;
+        state.grab = null;
+        loadShowData();
+        if (state.bells && !state.bells.playing) {
+          state.bells.start();
+          updateMusicUI(state.bells.currentTitle());
+        } else if (
+            state.bells?.playing && state.bells?.paused && !state.paused) {
+          state.bells.resume();
+        }
+      } else if (prev !== 'off' && next === 'off') {
+        state.studioMode = state.savedStudioBeforeStage;
+        state.materialMode = state.savedMaterialBeforeStage;
+        const sBtn = document.getElementById('btn-studio');
+        if (sBtn) sBtn.textContent = STUDIOS[state.studioMode];
+        const mBtn = document.getElementById('btn-material');
+        if (mBtn) mBtn.textContent = MATERIALS[state.materialMode];
+      }
+      updateStageUI();
+      state.dirty = true;
+      saveSettings();
+      bumpIdleChrome();
+    });
+  }
   const viewBtn = document.getElementById('btn-view');
   if (viewBtn && !navigator.gpu) {
     viewBtn.style.display = 'none';
@@ -765,7 +929,13 @@ function bindUI() {
   });
   document.getElementById('btn-music').addEventListener('click', () => {
     const playing = state.bells.toggle();
-    if (!playing) state.resumeMusicOnUnpause = false;
+    if (!playing) {
+      state.resumeMusicOnUnpause = false;
+    } else if (state.stageMode !== 'off') {
+      state.savedStudioBeforeStage = state.studioMode;
+      state.savedMaterialBeforeStage = state.materialMode;
+      loadShowData();
+    }
     updateMusicUI(state.bells.currentTitle());
     bumpIdleChrome();
   });
@@ -858,6 +1028,8 @@ function bindUI() {
     if (e.key === 'm' || e.key === 'M') document.getElementById('btn-studio').click();
     else if (e.key === 'c' || e.key === 'C') document.getElementById('btn-material')?.click();
     else if (e.key === 't' || e.key === 'T') document.getElementById('btn-cycle')?.click();
+    else if ((e.key === 'k' || e.key === 'K') && state.activeView !== 'lab')
+      document.getElementById('btn-stage')?.click();
     else if (e.key === 'u' || e.key === 'U') document.getElementById('btn-music').click();
     else if (e.key === 'e' || e.key === 'E')
       document.getElementById('btn-engine')?.click();
@@ -908,13 +1080,27 @@ function stopActiveRenderer() {
     state.reiterGrower.destroy();
     state.reiterGrower = null;
   }
+  const toDestroy = new Set();
   for (const r of state.reiterQueue) {
-    try { r.texture?.destroy?.(); } catch (_) {}
+    if (r?.texture) toDestroy.add(r.texture);
+  }
+  for (const r of state.reiterPool) {
+    if (r?.texture) toDestroy.add(r.texture);
+  }
+  for (const s of state.slots) {
+    if (s.liveTex?.texture) toDestroy.add(s.liveTex.texture);
+    s.liveTex = null;
+  }
+  for (const tex of toDestroy) {
+    try {
+      tex.destroy();
+    } catch (_) {
+    }
   }
   state.reiterQueue = [];
-  for (const s of state.slots) {
-    releaseSlotLiveTex(s);
-  }
+  state.reiterPool = [];
+  state.reiterPoolCursor = 0;
+  state.showDirector.reset();
   if (state.gpuDevice) {
     const d = state.gpuDevice;
     state.gpuDevice = null;
@@ -937,6 +1123,7 @@ async function switchRenderMode(targetMode, reason = '') {
     const studioBtn = document.getElementById('btn-studio');
     const matBtn = document.getElementById('btn-material');
     const cycleBtn = document.getElementById('btn-cycle');
+    const stageBtn = document.getElementById('btn-stage');
     const viewBtn = document.getElementById('btn-view');
     const heroMeta = document.getElementById('hero-meta');
     const caption = document.getElementById('caption');
@@ -964,6 +1151,7 @@ async function switchRenderMode(targetMode, reason = '') {
         matBtn.textContent = MATERIALS[state.materialMode];
       }
       if (cycleBtn) cycleBtn.style.display = 'none';
+      if (stageBtn) stageBtn.style.display = 'none';
       heroMeta?.classList.add('hidden');
       caption?.classList.remove('hidden');
       labRow?.classList.remove('hidden');
@@ -986,6 +1174,7 @@ async function switchRenderMode(targetMode, reason = '') {
       window.history.replaceState(null, '', url.toString());
       if (viewBtn) viewBtn.textContent = 'Optical Lab →';
       if (modeBtn) { modeBtn.style.display = ''; modeBtn.textContent = '3D'; }
+      if (stageBtn) stageBtn.style.display = '';
       if (sceneTray) sceneTray.classList.add('hidden');
       heroMeta?.classList.remove('hidden');
       caption?.classList.add('hidden');
@@ -1015,13 +1204,18 @@ async function switchRenderMode(targetMode, reason = '') {
       }
       if (cycleBtn) {
         cycleBtn.style.display = '';
-        cycleBtn.classList.toggle('active', state.autoCycle);
-        cycleBtn.setAttribute('aria-pressed', String(state.autoCycle));
+        updateCycleUI();
+      }
+      if (stageBtn) {
+        stageBtn.style.display = '';
+        updateStageUI();
       }
       heroMeta?.classList.remove('hidden');
       caption?.classList.add('hidden');
       labRow?.classList.add('hidden');
-      if (kbdHint) kbdHint.textContent = 'Drag/fling flakes · M studio · C material · L lab · 2 2D/3D · U music · V voice · N next · Space pause · F fullscreen · H hide UI';
+      if (kbdHint)
+        kbdHint.textContent =
+            'Drag/fling flakes · M studio · C material · T cycle · K stage · L lab · 2 2D/3D · U music · V voice · N next · Space pause · F fullscreen · H hide UI';
       if (heroMeta) heroMeta.textContent = 'Loading snowflake atlas…';
       await startWebGPU3D(canvas, myGen);
     }
@@ -1470,7 +1664,7 @@ async function startWebGPU3D(canvas, myGen) {
       await Promise.all([
         loadShaderModule(device, './shaders/backdrop_wool.wgsl'),
         loadShaderModule(device, './shaders/crystal_raytrace.wgsl'),
-        loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl?v=13'),
+        loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl?v=14'),
         loadShaderModule(device, './shaders/sim_reiter.wgsl?v=4'),
         loadShaderModule(device, './shaders/post_hdr.wgsl'),
         manifestPromise,
@@ -1498,17 +1692,33 @@ async function startWebGPU3D(canvas, myGen) {
     makeSlot(true, 6, device, hires, crystal),
   ];
 
-  // Populate all 7 slots: mix 11-morphology 3D DNA crystals immediately alongside the curated atlas.
+  // Populate all 7 slots with a deduplicated star-favoring cast (slot 0 starts
+  // as a lacy fern).
   if (manifest && Array.isArray(manifest.hires)) {
     state.atlas = shuffle(manifest.hires.slice());
+  }
+  const initialKinds = shuffle(STAR_HABIT_KINDS.slice());
+  initialKinds.push(
+      SCULPTURAL_HABIT_KINDS[Math.floor(
+          Math.random() * SCULPTURAL_HABIT_KINDS.length)],
+  );
+  const fernIdx = initialKinds.indexOf(4);
+  if (fernIdx > 0) {
+    [initialKinds[0], initialKinds[fernIdx]] =
+        [initialKinds[fernIdx], initialKinds[0]];
   }
   const aspectInit = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight);
   const totalBg = state.slots.length - 1;
   for (let i = 0; i < state.slots.length; i++) {
     const slot = state.slots[i];
     resetSlotPose(slot, aspectInit, true, i, totalBg);
-    const startAsDna = i === 1 || i === 3 || i === 5 || state.atlas.length === 0;
-    assignNextCrystal(device, hires, slot, startAsDna ? 'dna' : 'hires');
+    const forceDna = state.stageMode !== 'off' || i === 0 || i === 1 ||
+        i === 3 || i === 5 || state.atlas.length === 0;
+    if (forceDna) {
+      assignDnaCrystal(slot, initialKinds[i % initialKinds.length]);
+    } else {
+      assignNextCrystal(device, hires, slot, 'hires');
+    }
   }
 
   let backdropTarget = null;
@@ -1518,7 +1728,7 @@ async function startWebGPU3D(canvas, myGen) {
   let bloomV = null;
   let postBindGroups = null;
 
-  const backdropData = new ArrayBuffer(32);
+  const backdropData = new ArrayBuffer(48);
   const backdropF32 = new Float32Array(backdropData);
   const backdropU32 = new Uint32Array(backdropData);
   const neonData = new ArrayBuffer(48);
@@ -1528,6 +1738,7 @@ async function startWebGPU3D(canvas, myGen) {
   const postData = new ArrayBuffer(32);
   const postF32 = new Float32Array(postData);
   const postU32 = new Uint32Array(postData);
+  let wasShowActive = false;
 
   let fpsAcc = 0;
   let fpsFrames = 0;
@@ -1607,9 +1818,10 @@ async function startWebGPU3D(canvas, myGen) {
     return [hx, hy];
   }
 
-  // Grab & fling interaction for 3D snowflakes (mouse and touch)
+  // Grab & fling interaction for 3D snowflakes (mouse and touch; disabled in
+  // Stage mode)
   canvas.style.touchAction = 'none';
-  canvas.style.cursor = 'grab';
+  canvas.style.cursor = state.stageMode !== 'off' ? 'default' : 'grab';
   const toNdc = (e) => {
     const r = canvas.getBoundingClientRect();
     const aspect = Math.max(1, r.width) / Math.max(1, r.height);
@@ -1628,6 +1840,7 @@ async function startWebGPU3D(canvas, myGen) {
   };
   canvas.addEventListener('pointerdown', (e) => {
     if (myGen !== state.renderGen) return;
+    if (state.stageMode !== 'off') return;
     const p = toNdc(e);
     ptrs3D.set(e.pointerId, p);
     canvas.setPointerCapture?.(e.pointerId);
@@ -1789,8 +2002,10 @@ async function startWebGPU3D(canvas, myGen) {
 
     if (!state.paused) {
       state.elapsed += dt;
-      // Auto-Cycle mode: rotates backdrop, rendering style, or both every 25 s.
-      if (state.cycleMode !== 'off') {
+      // Auto-Cycle mode: paused while Stage choreography owns the stage.
+      const stageOwnsCycle =
+          state.stageMode !== 'off' && !!state.bells?.playing;
+      if (!stageOwnsCycle && state.cycleMode !== 'off') {
         state.cycleTimer += dt;
         if (state.cycleTimer >= CYCLE_INTERVAL_SEC) {
           state.cycleTimer = 0;
@@ -1808,10 +2023,38 @@ async function startWebGPU3D(canvas, myGen) {
           state.dirty = true;
         }
       }
-      // Grow the next unique live Reiter crystal gently on the GPU after startup settles.
-      if (state.reiterGrower && state.elapsed > 1.5 && state.reiterQueue.length < 2) {
-        const grown = state.reiterGrower.tick(4);
-        if (grown) state.reiterQueue.push(grown);
+      // Grow rolling live GPU Reiter crystals (faster in Stage mode until pool
+      // reaches 8).
+      const needStagePool =
+          state.stageMode !== 'off' && state.reiterPool.length < 8;
+      const minElapsed = state.stageMode !== 'off' ? 0.1 : 1.5;
+      if (state.reiterGrower && state.elapsed > minElapsed &&
+          (state.reiterQueue.length < 2 || needStagePool)) {
+        const steps =
+            (state.stageMode !== 'off' && state.reiterPool.length < 4) ?
+            16 :
+            (state.stageMode !== 'off' ? 8 : 4);
+        const grown = state.reiterGrower.tick(steps);
+        if (grown) {
+          grown._pooled = true;
+          grown._evicted = false;
+          state.reiterPool.push(grown);
+          if (state.reiterPool.length > 8) {
+            const old = state.reiterPool.shift();
+            old._evicted = true;
+            const qIdx = state.reiterQueue.indexOf(old);
+            if (qIdx >= 0) state.reiterQueue.splice(qIdx, 1);
+            if (!state.slots.some((s) => s.liveTex === old)) {
+              try {
+                old.texture?.destroy?.();
+              } catch (_) {
+              }
+            }
+          }
+          if (state.reiterQueue.length < 4) {
+            state.reiterQueue.push(grown);
+          }
+        }
       }
       // Gentle pairwise separation between background flakes so cross-winds don't clump them
       for (let i = 0; i < state.slots.length; i++) {
@@ -1871,10 +2114,12 @@ async function startWebGPU3D(canvas, myGen) {
             }
           }
           const bottomLimit = -(1.0 + visR * 0.96);
-          if (slot.y < bottomLimit) {
+          if (!stageOwnsCycle && slot.y < bottomLimit) {
             resetSlotPose(slot, aspect, false);
             assignNextCrystal(device, hires, slot);
-          } else if (slot.y > 1.0 + visR * 1.2 && slot.flingVy < 0.05) {
+          } else if (
+              !stageOwnsCycle && slot.y > 1.0 + visR * 1.2 &&
+              slot.flingVy < 0.05) {
             slot.flingVy = Math.min(slot.flingVy, -0.02);
           }
         }
@@ -1887,9 +2132,85 @@ async function startWebGPU3D(canvas, myGen) {
     const lyRaw = 0.56;
     const lzRaw = 0.45 + Math.sin(t * 0.05 + 0.6) * 0.25;
     const lLen = Math.hypot(lxRaw, lyRaw, lzRaw) || 1;
-    const lx = lxRaw / lLen;
-    const ly = lyRaw / lLen;
-    const lz = lzRaw / lLen;
+    let lx = lxRaw / lLen;
+    let ly = lyRaw / lLen;
+    let lz = lzRaw / lLen;
+
+    // Evaluate Stage choreography director when Stage is enabled or blending
+    // out.
+    let showFrame = null;
+    if (state.stageMode !== 'off' || state.showDirector.isActive) {
+      const reduceMotion = !!state.reduceMotionQuery?.matches;
+      const snap = state.bells ? state.bells.getShowSnapshot() : null;
+      showFrame = state.showDirector.evaluate({
+        mode: state.stageMode,
+        snapshot: snap,
+        targetHostTime: performance.now() * 0.001,
+        dt: Math.max(dt, 1 / 120),
+        aspect,
+        slotCount: state.slots.length,
+        hdrEnabled: hdrMode === 1,
+        isTvOS: false,
+        focusedHold: false,
+        reduceMotion,
+      });
+    }
+
+    const sw = showFrame && showFrame.active ? showFrame.blendWeight : 0;
+    if (showFrame && showFrame.active) {
+      if (sw > 0.05 && state.stageMode !== 'off') {
+        if (state.studioMode !== showFrame.studioMode) {
+          state.studioMode = showFrame.studioMode;
+          if (state.studioMode === 4) state.neonEnterTime = state.elapsed;
+          renderedBgKey = '';
+          const sBtn = document.getElementById('btn-studio');
+          if (sBtn) sBtn.textContent = STUDIOS[state.studioMode];
+        }
+        if (state.materialMode !== showFrame.materialMode) {
+          state.materialMode = showFrame.materialMode;
+          const mBtn = document.getElementById('btn-material');
+          if (mBtn) mBtn.textContent = MATERIALS[state.materialMode];
+        }
+        if (showFrame.recastMask !== 0) {
+          const nRecast = Math.min(state.slots.length, 8);
+          for (let i = 0; i < nRecast; i++) {
+            if ((showFrame.recastMask & (1 << i)) !== 0) {
+              assignStageCrystal(
+                  hires,
+                  state.slots[i],
+                  i,
+                  showFrame.recastMood,
+                  i === 0,
+                  showFrame.suppressHeroLabel,
+              );
+            }
+          }
+        }
+        if (showFrame.matchCutHabitIndex !== null && state.slots.length > 0) {
+          const heroIdx = state.slots.length - 1;
+          assignStageCrystal(
+              hires,
+              state.slots[heroIdx],
+              heroIdx,
+              showFrame.recastMood,
+              false,
+              showFrame.suppressHeroLabel,
+          );
+        }
+      }
+      const blx = lx * (1.0 - sw) + showFrame.lightDir[0] * sw;
+      const bly = ly * (1.0 - sw) + showFrame.lightDir[1] * sw;
+      const blz = lz * (1.0 - sw) + showFrame.lightDir[2] * sw;
+      const blLen = Math.hypot(blx, bly, blz) || 1;
+      lx = blx / blLen;
+      ly = bly / blLen;
+      lz = blz / blLen;
+    }
+
+    const bgZoom = showFrame && showFrame.active ?
+        1.0 + (showFrame.bgZoom - 1.0) * sw :
+        1.0;
+    const bgPanX = showFrame && showFrame.active ? showFrame.bgPanX * sw : 0.0;
 
     backdropF32[0] = backdropTarget.width;
     backdropF32[1] = backdropTarget.height;
@@ -1899,6 +2220,10 @@ async function startWebGPU3D(canvas, myGen) {
     backdropF32[5] = ly;
     backdropF32[6] = lz;
     backdropF32[7] = state.bellPulse;
+    backdropF32[8] = bgZoom;
+    backdropF32[9] = bgPanX;
+    backdropF32[10] = 0;
+    backdropF32[11] = 0;
     const activeBg = state.studioMode === 4 ? neonBackdrop : backdrop;
     if (state.studioMode === 4) {
       neonF32[0] = backdropTarget.width;
@@ -1910,6 +2235,9 @@ async function startWebGPU3D(canvas, myGen) {
       neonF32[6] = lz;
       neonF32[7] = state.bellPulse;
       neonF32[8] = Math.max(0, state.elapsed - state.neonEnterTime);
+      neonF32[9] = bgZoom;
+      neonF32[10] = bgPanX;
+      neonF32[11] = 0;
       device.queue.writeBuffer(neonBackdrop.uniformBuffer, 0, neonData);
     } else {
       device.queue.writeBuffer(backdrop.uniformBuffer, 0, backdropData);
@@ -1917,18 +2245,53 @@ async function startWebGPU3D(canvas, myGen) {
 
     // Prepare each snowflake slot's own uniform buffer (avoids multi-draw overwrite race)
     const drawList = [];
-    for (const slot of state.slots) {
+    for (let idx = 0; idx < state.slots.length; idx++) {
+      const slot = state.slots[idx];
       const isDna = slot.kind === 'dna';
       if (isDna) {
         if (!slot.dna || !slot.meta) continue;
       } else if (!slot.bindGroup || !slot.meta || slot.bindGroupTexId !== slot.meta.id) {
         continue;
       }
-      const cx = slot.x + Math.sin(t * slot.swayFreq + slot.phase) * slot.swayAmp;
-      const cy = slot.y + Math.cos(t * slot.swayFreq * 0.63 + slot.phase * 1.7) * (slot.swayAmp * 0.22);
+      let cx = slot.x + Math.sin(t * slot.swayFreq + slot.phase) * slot.swayAmp;
+      let cy = slot.y +
+          Math.cos(t * slot.swayFreq * 0.63 + slot.phase * 1.7) *
+              (slot.swayAmp * 0.22);
+      let scale = slot.scale;
+      let quat = slot.quat;
+      let depthFade = slot.depthFade;
+      let pulseBoost = 0;
+      let tintR = 1.0;
+      let tintG = 1.0;
+      let tintB = 1.0;
+      let tintA = 0.0;
+
+      const grabbed =
+          state.grab && state.grab.mode === '3d' && state.grab.item === slot;
+      if (showFrame && showFrame.active && idx < showFrame.poses.length &&
+          !grabbed) {
+        const sp = showFrame.poses[idx];
+        if (sw > 0.99 && !sp.visible) continue;
+        cx = cx * (1.0 - sw) + sp.x * sw;
+        cy = cy * (1.0 - sw) + sp.y * sw;
+        scale = scale * (1.0 - sw) + sp.scale * sw;
+        quat = quatSlerp(quat, sp.quat, sw);
+        depthFade = depthFade * (1.0 - sw) + sp.depthFade * sw;
+        pulseBoost = sp.pulseBoost * sw;
+        tintR = sp.tint[0];
+        tintG = sp.tint[1];
+        tintB = sp.tint[2];
+        tintA = sp.tint[3] * sw;
+        if (sw > 0.5) {
+          slot.x = cx;
+          slot.y = cy;
+        }
+      }
+      if (depthFade <= 0.005) continue;
 
       // Compute tight oriented pixel scissor rect (saves 4x-8x overdraw on edge-on crystals).
-      const [hxNdc, hyNdc] = projectedHalfExtents(slot.quat, slot.scale, slot.meta.max_half_z);
+      const [hxNdc, hyNdc] =
+          projectedHalfExtents(quat, scale, slot.meta.max_half_z);
       const uCenter = (cx / aspect) * 0.5 + 0.5;
       const vCenter = 0.5 - cy * 0.5;
       const halfW = (hxNdc / aspect) * 0.5;
@@ -1939,6 +2302,7 @@ async function startWebGPU3D(canvas, myGen) {
       const sy1 = Math.min(h, Math.ceil((vCenter + halfH) * h));
       if (sx1 <= sx0 || sy1 <= sy0) continue;
 
+      const effPulse = state.bellPulse + pulseBoost;
       if (isDna) {
         const f32 = slot.dnaF32;
         const u32 = slot.dnaU32;
@@ -1948,16 +2312,16 @@ async function startWebGPU3D(canvas, myGen) {
         u32[3] = slot.dna.habit.kind;
         u32[4] = state.studioMode;
         u32[5] = slot.isHero ? state.ssaaSamples : 1;
-        f32[6] = slot.scale;
+        f32[6] = scale;
         f32[7] = 0;
-        f32[8] = slot.quat[0];
-        f32[9] = slot.quat[1];
-        f32[10] = slot.quat[2];
-        f32[11] = slot.quat[3];
+        f32[8] = quat[0];
+        f32[9] = quat[1];
+        f32[10] = quat[2];
+        f32[11] = quat[3];
         f32[12] = lx;
         f32[13] = ly;
         f32[14] = lz;
-        f32[15] = state.bellPulse;
+        f32[15] = effPulse;
         f32[16] = slot.dna.dna0[0];
         f32[17] = slot.dna.dna0[1];
         f32[18] = slot.dna.dna0[2];
@@ -1968,8 +2332,12 @@ async function startWebGPU3D(canvas, myGen) {
         f32[23] = slot.dna.dna1[3];
         f32[24] = cx;
         f32[25] = cy;
-        f32[26] = slot.depthFade;
+        f32[26] = depthFade;
         u32[27] = state.materialMode === 0 ? slot.material : (state.materialMode - 1);
+        f32[28] = tintR;
+        f32[29] = tintG;
+        f32[30] = tintB;
+        f32[31] = tintA;
         device.queue.writeBuffer(slot.dnaUniformBuffer, 0, slot.dnaData);
       } else {
         const f32 = slot.f32;
@@ -1979,31 +2347,68 @@ async function startWebGPU3D(canvas, myGen) {
         f32[2] = phase;
         u32[3] = state.studioMode;
         u32[4] = slot.isHero ? state.ssaaSamples : 1;
-        f32[5] = slot.scale;
+        f32[5] = scale;
         f32[6] = slot.meta.max_half_z;
-        f32[7] = slot.depthFade;
-        f32[8] = slot.quat[0];
-        f32[9] = slot.quat[1];
-        f32[10] = slot.quat[2];
-        f32[11] = slot.quat[3];
+        f32[7] = depthFade;
+        f32[8] = quat[0];
+        f32[9] = quat[1];
+        f32[10] = quat[2];
+        f32[11] = quat[3];
         f32[12] = lx;
         f32[13] = ly;
         f32[14] = lz;
-        f32[15] = state.bellPulse;
+        f32[15] = effPulse;
         f32[16] = cx;
         f32[17] = cy;
         u32[18] = state.materialMode === 0 ? slot.material : (state.materialMode - 1);
         f32[19] = slot.meta.sdf_scale || 0.21875;
+        f32[20] = tintR;
+        f32[21] = tintG;
+        f32[22] = tintB;
+        f32[23] = tintA;
         device.queue.writeBuffer(slot.uniformBuffer, 0, slot.data);
       }
       drawList.push({ slot, isDna, sx: sx0, sy: sy0, sw: sx1 - sx0, sh: sy1 - sy0 });
     }
 
+    // Update post-process uniforms dynamically during Stage choreography (and
+    // reset cleanly on exit).
+    if ((showFrame && showFrame.active) || wasShowActive) {
+      const baseExp = hdrMode === 1 ? 1.15 : 0.68;
+      const expMul = showFrame && showFrame.active ?
+          1.0 + (showFrame.exposureMul - 1.0) * sw :
+          1.0;
+      const bloomStr = showFrame && showFrame.active ?
+          0.54 + (showFrame.bloomStrength - 0.54) * sw :
+          0.54;
+      const bloomThr = showFrame && showFrame.active ?
+          0.80 + (showFrame.bloomThresh - 0.80) * sw :
+          0.80;
+      const tempShift =
+          showFrame && showFrame.active ? showFrame.tempShift * sw : 0.0;
+      postF32[0] = w;
+      postF32[1] = h;
+      postF32[2] = baseExp * expMul;
+      postU32[3] = hdrMode;
+      postF32[4] = bloomStr;
+      postF32[5] = bloomThr;
+      postF32[6] = 2.0;
+      postF32[7] = tempShift;
+      device.queue.writeBuffer(post.uniformBuffer, 0, postData);
+      wasShowActive = !!(showFrame && showFrame.active);
+    }
+
     const encoder = device.createCommandEncoder();
     const isStaticStudio = state.studioMode === 1 || state.studioMode === 2;
-    const bgKey = `${state.studioMode}:${backdropTarget.width}x${backdropTarget.height}`;
-    // Cache static studios; throttle slow animated backdrops to 15 Hz (full 30 Hz on chimes/switch).
-    const needBg = renderedBgKey !== bgKey || (!isStaticStudio && (bgFrameCount % 2 === 0 || state.bellPulse > 0.05));
+    const bgKey =
+        `${state.studioMode}:${backdropTarget.width}x${backdropTarget.height}:${
+            Math.round(bgZoom * 100)}:${Math.round(bgPanX * 100)}`;
+    const neonWarming =
+        state.studioMode === 4 && (state.elapsed - state.neonEnterTime) < 3.0;
+    // Cache static studios; throttle slow animated backdrops to 15 Hz (full
+    // rate on chimes/switch/warmup).
+    const needBg = renderedBgKey !== bgKey || neonWarming ||
+        (!isStaticStudio && (bgFrameCount % 2 === 0 || state.bellPulse > 0.05));
     bgFrameCount++;
     if (needBg) {
       const bgPass = encoder.beginRenderPass({
@@ -2118,6 +2523,7 @@ async function startWebGPU3D(canvas, myGen) {
 
 async function main() {
   bindUI();
+  loadShowData();
   startDevChannels();
   requestWakeLock();
   const params = new URLSearchParams(window.location.search);

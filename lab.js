@@ -5,10 +5,10 @@
  * Both share pure-ice PBR optics, Virtual Trackball + momentum, 3-pass Gaussian HDR bloom, and AgX.
  */
 
-import {generateCrystalDna, HABITS, randomCrystalSeed} from './core/crystal_dna.js?v=8';
+import {generateCrystalDna, HABITS, randomCrystalSeed} from './core/crystal_dna.js?v=9';
 import {quatFromAxisAngle, quatMul, quatNormalize, VirtualTrackball} from './core/trackball.js?v=5';
 
-import {createBackdropPipeline, createBlitPipeline, createCrystalPipeline, createHdrTarget, createHiResPipeline, createNeonBackdropPipeline, createPostPipeline, createVolumePipeline, initWebGPU, loadShaderModule, uploadHiResTexture, uploadVolumeTexture,} from './gpu.js?v=37';
+import {createBackdropPipeline, createBlitPipeline, createCrystalPipeline, createHdrTarget, createHiResPipeline, createNeonBackdropPipeline, createPostPipeline, createVolumePipeline, initWebGPU, loadShaderModule, uploadHiResTexture, uploadVolumeTexture,} from './gpu.js?v=38';
 import {ReiterGrower} from './reiter_grower.js?v=9';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Holiday Neon'];
@@ -613,7 +613,7 @@ export async function mountLab(canvas, host = null) {
         loadShaderModule(device, './shaders/backdrop_wool.wgsl'),
         loadShaderModule(device, './shaders/crystal_raytrace.wgsl'),
         loadShaderModule(device, './shaders/crystal_volume_raytrace.wgsl'),
-        loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl?v=13'),
+        loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl?v=14'),
         loadShaderModule(device, './shaders/sim_reiter.wgsl?v=4'),
         loadShaderModule(device, './shaders/post_hdr.wgsl'),
       ]);
@@ -645,14 +645,14 @@ export async function mountLab(canvas, host = null) {
   let bloomV = null;
   let postBindGroups = null;
 
-  const backdropData = new ArrayBuffer(32);
+  const backdropData = new ArrayBuffer(48);
   const backdropF32 = new Float32Array(backdropData);
   const backdropU32 = new Uint32Array(backdropData);
   const neonData = new ArrayBuffer(48);
   const neonF32 = new Float32Array(neonData);
   const neonU32 = new Uint32Array(neonData);
 
-  const crystalData = new ArrayBuffer(112);
+  const crystalData = new ArrayBuffer(128);
   const crystalF32 = new Float32Array(crystalData);
   const crystalU32 = new Uint32Array(crystalData);
 
@@ -660,7 +660,7 @@ export async function mountLab(canvas, host = null) {
   const volumeF32 = new Float32Array(volumeData);
   const volumeU32 = new Uint32Array(volumeData);
 
-  const hiresData = new ArrayBuffer(80);
+  const hiresData = new ArrayBuffer(96);
   const hiresF32 = new Float32Array(hiresData);
   const hiresU32 = new Uint32Array(hiresData);
 
@@ -866,6 +866,10 @@ export async function mountLab(canvas, host = null) {
     backdropF32[5] = ly;
     backdropF32[6] = lz;
     backdropF32[7] = 0;
+    backdropF32[8] = 1.0;
+    backdropF32[9] = 0.0;
+    backdropF32[10] = 0.0;
+    backdropF32[11] = 0.0;
     const activeBg = state.studioMode === 4 ? neonBackdrop : backdrop;
     if (state.studioMode === 4) {
       neonF32[0] = backdropTarget.width;
@@ -877,6 +881,9 @@ export async function mountLab(canvas, host = null) {
       neonF32[6] = lz;
       neonF32[7] = 0;
       neonF32[8] = Math.max(0, state.elapsed - state.neonEnterTime);
+      neonF32[9] = 1.0;
+      neonF32[10] = 0.0;
+      neonF32[11] = 0.0;
       device.queue.writeBuffer(neonBackdrop.uniformBuffer, 0, neonData);
     } else {
       device.queue.writeBuffer(backdrop.uniformBuffer, 0, backdropData);
@@ -934,6 +941,10 @@ export async function mountLab(canvas, host = null) {
       hiresF32[17] = 0; // offset_ndc.y
       hiresU32[18] = effectiveMaterial();
       hiresF32[19] = activeHiResMeta.sdf_scale || 0.21875;
+      hiresF32[20] = 1.0;
+      hiresF32[21] = 1.0;
+      hiresF32[22] = 1.0;
+      hiresF32[23] = 0.0;
       device.queue.writeBuffer(hires.uniformBuffer, 0, hiresData);
     } else if (activeVolGpu && activeVolMeta) {
       volumeF32[0] = canvas.width;
@@ -982,6 +993,10 @@ export async function mountLab(canvas, host = null) {
       crystalF32[25] = 0; // offset_ndc.y
       crystalF32[26] = 1.0; // depth_fade
       crystalU32[27] = effectiveMaterial();
+      crystalF32[28] = 1.0;
+      crystalF32[29] = 1.0;
+      crystalF32[30] = 1.0;
+      crystalF32[31] = 0.0;
       device.queue.writeBuffer(crystal.uniformBuffer, 0, crystalData);
     }
 

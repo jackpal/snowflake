@@ -13,13 +13,23 @@ struct RenderUniforms {
   pad0: f32,
   rot_quat: vec4<f32>, // unit quaternion (x, y, z, w) from Virtual Trackball (zero gimbal lock)
   light_dir: vec3<f32>,
-  pad2: f32,
+  bell_pulse: f32,
   dna0: vec4<f32>, // (core_radius, arm_thickness, cavity_scale, branch_density)
   dna1: vec4<f32>, // (branch_spread, taper_power, seed_phase, asym_strength)
   offset_ndc: vec2<f32>,
   depth_fade: f32,
   material_mode: u32, // 0=Pure Ice, 1=Silver Metal, 2=Matte Snow
+  tint: vec4<f32>,    // RGB gel + alpha strength (0 = untinted)
 };
+
+fn apply_flake_tint(col: vec3<f32>, tint: vec4<f32>) -> vec3<f32> {
+  if (tint.a <= 0.001) { return col; }
+  // Preserve pure-white HDR specular sparkle cores while gelling midtones and edges.
+  let peak = max(col.r, max(col.g, col.b));
+  let spec_keep = smoothstep(1.35, 3.2, peak);
+  let gel = mix(vec3<f32>(1.0), tint.rgb, clamp(tint.a, 0.0, 1.0) * (1.0 - spec_keep * 0.72));
+  return col * gel;
+}
 
 @group(0) @binding(0) var<uniform> u: RenderUniforms;
 
@@ -862,7 +872,7 @@ fn trace_crystal_ray(ro: vec3<f32>, rd: vec3<f32>) -> vec4<f32> {
       let ao = calc_ao_3d(p, n);
       shade_mul = mix(vec3<f32>(0.42, 0.55, 0.82), vec3<f32>(1.0), ao);
       throughput = throughput * mix(vec3<f32>(0.64, 0.77, 0.95), vec3<f32>(1.0), ao);
-      let ice_spk = snow_sparkle_3d(p, n, -dir, u.light_dir, 42.0) * vec3<f32>(3.8, 4.2, 5.0) * ao;
+      let ice_spk = snow_sparkle_3d(p, n, -dir, u.light_dir, 42.0) * vec3<f32>(3.8, 4.2, 5.0) * ao * (1.0 + u.bell_pulse * 0.55);
       accum = accum + throughput * ice_spk;
     }
     accum = accum + throughput * f_refl * refl_env * select(1.18, 0.82, inside) * shade_mul;
@@ -928,10 +938,11 @@ fn shade_sample(uv: vec2<f32>, aspect: f32, ro: vec3<f32>, q: vec4<f32>) -> vec4
 
   let res = trace_crystal_ray(ro, rd);
   let df = select(clamp(u.depth_fade, 0.0, 1.0), 1.0, u.depth_fade <= 0.001);
-  // Keep Silver and Snow materials 100% opaque on both hero and background flakes.
-  let out_a = select(res.a * df, select(0.0, 1.0, res.a > 0.01), u.material_mode != 0u);
-  let rgb_mul = select(mix(0.62, 1.0, df), mix(0.78, 1.0, df), u.material_mode != 0u);
-  return vec4<f32>(res.rgb * rgb_mul, out_a);
+  let fade_gate = select(1.0, smoothstep(0.0, 0.14, df), u.depth_fade > 0.001);
+  let focus_dim = smoothstep(0.0, 0.48, df);
+  let out_a = select(res.a * df, select(0.0, mix(0.22, 1.0, focus_dim) * fade_gate, res.a > 0.01), u.material_mode != 0u);
+  let rgb_mul = select(mix(0.25, 1.0, df), mix(0.28, mix(0.78, 1.0, df), focus_dim), u.material_mode != 0u);
+  return vec4<f32>(max(apply_flake_tint(res.rgb * rgb_mul, u.tint), vec3<f32>(0.0)), out_a);
 }
 
 @fragment

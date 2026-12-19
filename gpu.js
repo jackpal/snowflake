@@ -42,7 +42,7 @@ export async function initWebGPU(canvas) {
   return { adapter, device, context, format, hdrMode, hdrCompactFormat };
 }
 
-export const SHADER_VERSION = '37';
+export const SHADER_VERSION = '38';
 
 export async function loadShaderModule(device, url) {
   const sep = url.includes('?') ? '&' : '?';
@@ -66,7 +66,7 @@ export function createHdrTarget(device, width, height, targetFormat = 'rgba16flo
 
 export function createBackdropPipeline(device, sceneFormat, module) {
   const uniformBuffer = device.createBuffer({
-    size: 32,
+    size: 48,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
 
@@ -380,7 +380,8 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
         // Map screen space so the inner 1024x512 letters fit boldly, while the 160px glow margin overflows freely.
         let inner_aspect = 2.0; // 1024x512
         let pad_scale = vec2<f32>(1024.0 / 1344.0, 512.0 / 832.0);
-        var iuv = in.uv - vec2<f32>(0.5);
+        let bg_zoom = select(1.0, u.pad0, u.pad0 > 0.01);
+        var iuv = (in.uv - vec2<f32>(0.5)) / bg_zoom + vec2<f32>(u.pad1, 0.0);
         if (aspect >= inner_aspect) {
           iuv.x = iuv.x * (aspect / inner_aspect) * 1.04;
           iuv.y = iuv.y * 1.04;
@@ -436,7 +437,7 @@ export function createNeonBackdropPipeline(device, sceneFormat) {
 
 export function createCrystalPipeline(device, sceneFormat, module) {
   const uniformBuffer = device.createBuffer({
-    size: 112,
+    size: 128,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
 
@@ -537,7 +538,7 @@ export function uploadVolumeTexture(device, bytes, vx, vy, vz, label = 'snowflak
 
 export function createHiResPipeline(device, sceneFormat, module) {
   const uniformBuffer = device.createBuffer({
-    size: 80,
+    size: 96,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
   const sampler = device.createSampler({

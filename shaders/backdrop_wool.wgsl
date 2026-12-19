@@ -7,6 +7,10 @@ struct BackdropUniforms {
   studio_mode: u32, // 0 = Midnight Mitten, 1 = Libbrecht Dark-Field, 2 = Bentley Silver Plate, 3 = Christmas Tree Bokeh
   light_dir: vec3<f32>,
   bell_pulse: f32, // 0..1 soft pulse synced to synthesized bell strikes
+  bg_zoom: f32,    // dolly zoom factor (default 1.0)
+  bg_pan_x: f32,   // horizontal pan offset (default 0.0)
+  pad0: f32,
+  pad1: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: BackdropUniforms;
@@ -160,10 +164,12 @@ fn christmas_tree_bokeh(uv: vec2<f32>, aspect: f32, time: f32) -> vec3<f32> {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let aspect = u.resolution.x / max(u.resolution.y, 1.0);
-  let p = vec2<f32>((in.uv.x - 0.5) * aspect, in.uv.y - 0.5);
+  let bg_zoom = select(1.0, u.bg_zoom, u.bg_zoom > 0.01);
+  let uv = (in.uv - vec2<f32>(0.5)) / bg_zoom + vec2<f32>(0.5) + vec2<f32>(u.bg_pan_x, 0.0);
+  let p = vec2<f32>((uv.x - 0.5) * aspect, uv.y - 0.5);
 
   if (u.studio_mode == 3u) {
-    return vec4<f32>(christmas_tree_bokeh(in.uv, aspect, u.time_phase), 1.0);
+    return vec4<f32>(christmas_tree_bokeh(uv, aspect, u.time_phase), 1.0);
   }
 
   if (u.studio_mode == 1u) {
@@ -194,13 +200,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let base = mix(
     vec3<f32>(0.022, 0.036, 0.078),
     vec3<f32>(0.052, 0.084, 0.165),
-    smoothstep(-0.6, 0.65, in.uv.y - 0.5)
+    smoothstep(-0.6, 0.65, uv.y - 0.5)
   );
   let wool_col = vec3<f32>(0.058, 0.072, 0.118) * (0.45 + 0.55 * wool) * wool_env;
   let warm_wash = vec3<f32>(0.48, 0.27, 0.11) * exp(-2.2 * length(p - vec2<f32>(0.44, 0.36))) * 0.65;
   let cool_wash = vec3<f32>(0.14, 0.30, 0.60) * exp(-2.0 * length(p - vec2<f32>(-0.42, 0.28))) * 0.75;
-  let bokeh = soft_bokeh(in.uv, aspect, 1.3, u.time_phase) * vec3<f32>(0.95, 1.35, 2.15)
-            + soft_bokeh(in.uv, aspect, 9.7, u.time_phase * 0.7) * vec3<f32>(2.05, 1.42, 0.80) * 0.65;
+  let bokeh = soft_bokeh(uv, aspect, 1.3, u.time_phase) * vec3<f32>(0.95, 1.35, 2.15)
+            + soft_bokeh(uv, aspect, 9.7, u.time_phase * 0.7) * vec3<f32>(2.05, 1.42, 0.80) * 0.65;
 
   let col = base + wool_col + warm_wash + cool_wash + bokeh;
   return vec4<f32>(col, 1.0);
