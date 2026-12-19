@@ -52,39 +52,38 @@ const SDF_SCALE_WORLD: f32 = 0.21875; // 2 * 28 px / 512 px * 2.0 world width
 
 // Returns (signed_distance, cavity_mask, growth_age)
 fn sample_hd(p: vec3<f32>) -> vec3<f32> {
-  let hz_max = max(u.max_half_z, 0.04);
+  let hz_max = max(u.max_half_z, 0.008);
   let sdf_s = select(u.sdf_scale, SDF_SCALE_WORLD, u.sdf_scale <= 0.001);
   let uv = clamp(p.xy * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
   let tex = textureSampleLevel(hd_tex, hd_samp, uv, 0.0);
 
   let d_xy = (0.5 - tex.r) * sdf_s;
   let local_h = tex.g * hz_max;
-  let d_z = abs(p.z) - max(local_h, 0.008);
+  let d_z = abs(p.z) - max(local_h, 0.0022);
 
   // Smooth chamfered prism intersection between XY silhouette and beveled Z height
   let outside = length(max(vec2<f32>(d_xy, d_z), vec2<f32>(0.0)));
   let inside = min(max(d_xy, d_z), 0.0);
-  var d = outside + inside - 0.0018;
+  var d = outside + inside - min(0.0014, (sdf_s / 14.0) * 0.18);
 
   // Outside unit XY square safety clamp
-  let bx = max(0.0, abs(p.x) - 1.0);
-  let by = max(0.0, abs(p.y) - 1.0);
+  let bx = max(0.0, abs(p.x) - 0.995);
+  let by = max(0.0, abs(p.y) - 0.995);
   if (bx > 0.0 || by > 0.0) {
-    d = max(d, length(vec2<f32>(bx, by)) + 0.01);
+    d = max(d, length(vec2<f32>(bx, by)) + 0.001);
   }
   return vec3<f32>(d, tex.b, tex.a);
 }
 
-fn calc_normal(p: vec3<f32>) -> vec3<f32> {
-  // Slightly wider tetrahedron epsilon damps sub-pixel micro-shimmer on rotating textures.
-  let e = 0.0048;
+fn calc_normal_eps(p: vec3<f32>, e: f32) -> vec3<f32> {
   let k = vec2<f32>(1.0, -1.0);
-  return normalize(
+  let g =
     k.xyy * sample_hd(p + k.xyy * e).x +
     k.yyx * sample_hd(p + k.yyx * e).x +
     k.yxy * sample_hd(p + k.yxy * e).x +
-    k.xxx * sample_hd(p + k.xxx * e).x
-  );
+    k.xxx * sample_hd(p + k.xxx * e).x;
+  let l = length(g);
+  return select(vec3<f32>(0.0, 0.0, 1.0), g / l, l > 1e-6);
 }
 
 // 3-tap SDF ambient occlusion: darkens deep branch valleys & growth-ring crevices
@@ -255,7 +254,11 @@ fn trace_hd_ray(
   aspect: f32,
   q_inv: vec4<f32>,
 ) -> vec4<f32> {
-  let hz = max(u.max_half_z, 0.04) + 0.015;
+  let sdf_s = select(u.sdf_scale, SDF_SCALE_WORLD, u.sdf_scale <= 0.001);
+  let texel = sdf_s / 14.0;
+  let cam_d = 2.35 / max(u.crystal_scale, 0.12);
+  let px_obj = (2.0 * 0.62 * cam_d) / max(u.resolution.y, 1.0);
+  let hz = max(u.max_half_z, 0.008) + 0.004 + px_obj;
   let r_bound_sq = 1.04 + hz * hz;
   let b_sph = dot(ro, rd);
   let c_sph = dot(ro, ro) - r_bound_sq;
@@ -276,13 +279,15 @@ fn trace_hd_ray(
   }
   if (t_enter > t_exit) { return vec4<f32>(0.0); }
 
-  // 1-tap midplane SDF empty-space rejection: skips gaps between dendritic arms in 1 fetch instead of 48.
-  let slab_span = t_exit - t_enter;
+  // 1-tap midplane SDF empty-space rejection using the active sdf_scale (with grazing margin).
+  let slab_span = max(0.02, t_exit - t_enter);
   let p_mid = ro + rd * (0.5 * (t_enter + t_exit));
-  let uv_mid = clamp(p_mid.xy * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
-  let d_mid_xy = (0.5 - textureSampleLevel(hd_tex, hd_samp, uv_mid, 0.0).r) * SDF_SCALE_WORLD;
-  if (d_mid_xy > 0.5 * length(rd.xy) * slab_span + 0.008) {
-    return vec4<f32>(0.0);
+  if (abs(p_mid.x) < 0.995 && abs(p_mid.y) < 0.995) {
+    let uv_mid = p_mid.xy * 0.5 + 0.5;
+    let d_mid_xy = (0.5 - textureSampleLevel(hd_tex, hd_samp, uv_mid, 0.0).r) * sdf_s;
+    if (d_mid_xy > 0.5 * length(rd.xy) * slab_span + 0.008 + px_obj * 1.25) {
+      return vec4<f32>(0.0);
+    }
   }
 
   var p = ro + rd * t_enter;
@@ -299,24 +304,38 @@ fn trace_hd_ray(
 
   let is_hero = u.depth_fade <= 0.001 || u.depth_fade >= 0.99;
   let max_bounces = select(2, 3, is_hero);
+  var edge_cov = 1.0;
+  let hit_eps = max(0.0005, texel * 0.28);
+  let min_step = max(0.0008, texel * 0.42);
+  let primary_steps = select(56, 112, slab_span > 0.14);
   for (var bounce: i32 = 0; bounce < max_bounces; bounce = bounce + 1) {
     var t = 0.0;
     var hit = false;
     var cav_mask = 0.0;
     var age_v = 0.0;
-    let max_steps = select(48, 24, bounce > 0);
+    var min_d = 1e6;
+    var best_p = p;
+    var best_cav = 0.0;
+    var best_age = 0.0;
+    let max_steps = select(primary_steps, 24, bounce > 0);
     for (var i: i32 = 0; i < max_steps; i = i + 1) {
       let cur = p + dir * t;
       let res = sample_hd(cur);
       let sdist = select(res.x, -res.x, inside);
-      if (abs(sdist) < 0.0024) {
+      if (bounce == 0 && sdist < min_d) {
+        min_d = sdist;
+        best_p = cur;
+        best_cav = res.y;
+        best_age = res.z;
+      }
+      if (abs(sdist) < hit_eps) {
         p = cur - dir * (sdist * 0.5);
         cav_mask = res.y;
         age_v = res.z;
         hit = true;
         break;
       }
-      t = t + max(sdist * 0.65, 0.0028);
+      t = t + max(sdist * 0.70, min_step);
       if (bounce == 0 && t > slab_span) {
         break;
       }
@@ -325,6 +344,17 @@ fn trace_hd_ray(
       }
       if (t > 2.6 || (i > 4 && dot(cur.xy, cur.xy) > 1.1664)) {
         break;
+      }
+    }
+
+    if (!hit && bounce == 0) {
+      let cone_r = px_obj * 0.95;
+      if (min_d < cone_r) {
+        p = best_p;
+        cav_mask = best_cav;
+        age_v = best_age;
+        hit = true;
+        edge_cov = smoothstep(cone_r, -cone_r * 0.25, min_d);
       }
     }
 
@@ -345,12 +375,15 @@ fn trace_hd_ray(
     }
 
     hit_any = true;
-    var n = calc_normal(p);
+    let n_eps = max(0.0016, max(texel * 1.15, px_obj * 0.75));
+    var n = calc_normal_eps(p, n_eps);
+    let n_coarse = calc_normal_eps(p, n_eps * 2.5);
+    let n_var = clamp(length(n - n_coarse) * 0.85, 0.0, 0.70);
     if (inside) { n = -n; }
 
     let cos_i = clamp(dot(-dir, n), 0.0, 1.0);
     max_slope = max(max_slope, 1.0 - cos_i);
-    let edge_var = 0.065 + 0.22 * pow(1.0 - cos_i, 2.0) + f32(bounce) * 0.05;
+    let edge_var = 0.065 + 0.22 * pow(1.0 - cos_i, 2.0) + f32(bounce) * 0.05 + n_var * 0.50;
     let r_dir = reflect(dir, n);
 
     // Material Mode 1: Opaque Silvery Metal (bright cloudless blue sky ambient + warm yellow sunlight highlights)
@@ -375,7 +408,7 @@ fn trace_hd_ray(
       let rim = pow(1.0 - cos_i, 2.8) * vec3<f32>(0.75, 1.15, 1.85) * ao;
       let spk = snow_sparkle(p, n, -dir, u.light_dir, 46.0) * vec3<f32>(7.5, 6.2, 2.2) * sh * pulse;
       let col = (fresnel * (sky_blue * 0.95 + env_sharp * 0.25 + (sun_sharp + sun_satin) * mix(0.32, 1.0, sh))) * mix(0.42, 1.0, ao) + rim * 0.45 + spk;
-      return vec4<f32>(col, 1.0);
+      return vec4<f32>(col, edge_cov);
     }
 
     // Material Mode 2: Opaque Matte White Powdered Snow in Bright Cloudless Sunlight (crisp sunlit ridges + deep blue sky shadows)
@@ -400,7 +433,7 @@ fn trace_hd_ray(
       let albedo = vec3<f32>(0.96, 0.98, 1.00);
       let direct = albedo * sun_col * key_diff * mix(0.06, 1.0, sh) * mix(0.24, 1.0, ao_c);
       let indirect = albedo * sky_gi * mix(0.32, 1.0, ao_c);
-      return vec4<f32>(direct + indirect + sss_rim * 0.22 + spk, 1.0);
+      return vec4<f32>(direct + indirect + sss_rim * 0.22 + spk, edge_cov);
     }
 
     let n1 = select(1.0, N_GREEN, inside);
@@ -469,11 +502,11 @@ fn trace_hd_ray(
     let edge = clamp(tir_hits * 0.55 + pow(max_slope, 1.5) * 0.95, 0.0, 1.0);
     let lum = dot(accum, vec3<f32>(0.33, 0.34, 0.33));
     let out_val = mix(lum * 0.42, 1.18, edge * 0.85);
-    return vec4<f32>(vec3<f32>(out_val), clamp(0.28 + edge * 0.72 + refract_bend * 0.25, 0.0, 1.0));
+    return vec4<f32>(vec3<f32>(out_val), clamp(0.28 + edge * 0.72 + refract_bend * 0.25, 0.0, 1.0) * edge_cov);
   }
   let lum = max(accum.r, max(accum.g, accum.b));
   // Richer presence on pure ice so snowflakes stand out boldly over glowing backdrops.
-  let alpha = clamp(0.32 + refract_bend * 0.58 + tir_hits * 0.34 + pow(max_slope, 1.5) * 0.48 + lum * 0.28, 0.0, 1.0);
+  let alpha = clamp(0.32 + refract_bend * 0.58 + tir_hits * 0.34 + pow(max_slope, 1.5) * 0.48 + lum * 0.28, 0.0, 1.0) * edge_cov;
   return vec4<f32>(accum, alpha);
 }
 
@@ -490,7 +523,7 @@ fn shade_sample(uv: vec2<f32>, aspect: f32, ro: vec3<f32>, q: vec4<f32>, q_inv: 
   let res = trace_hd_ray(ro, rotate_by_quat(ray_dir, q), screen_uv, aspect, q_inv);
   let df = select(clamp(u.depth_fade, 0.0, 1.0), 1.0, u.depth_fade <= 0.001);
   // Keep Silver and Snow materials 100% opaque on both hero and background flakes.
-  let out_a = select(res.a * df, select(0.0, 1.0, res.a > 0.01), u.material_mode != 0u);
+  let out_a = select(res.a * df, res.a, u.material_mode != 0u);
   let rgb_mul = select(mix(0.62, 1.0, df), mix(0.78, 1.0, df), u.material_mode != 0u);
   return vec4<f32>(res.rgb * rgb_mul, out_a);
 }

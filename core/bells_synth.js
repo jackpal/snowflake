@@ -3,19 +3,11 @@
  * Zero external audio assets; 100% static-site / GitHub Pages compatible.
  */
 
-import { CAROLS, noteToMidi } from './carols.js?v=31';
+import {CAROLS, noteToMidi} from './carols.js?v=34';
+import {parseSfmpPack, parseSmf} from './midi_parser.js?v=1';
 
 function midiToFreq(midi) {
   return 440 * Math.pow(2, (midi - 69) / 12);
-}
-
-function shuffleOrder(n) {
-  const arr = Array.from({ length: n }, (_, i) => i);
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const t = arr[i]; arr[i] = arr[j]; arr[j] = t;
-  }
-  return arr;
 }
 
 export class BellsPlayer {
@@ -26,11 +18,19 @@ export class BellsPlayer {
     this.noiseBuf = null;
     this.playing = false;
     this.volume = 0.55;
-    this.voice = 'xylophone'; // 'xylophone' | 'bells' | 'organ'
+    this.voice = 'orchestra';  // 'orchestra' | 'xylophone' | 'bells' | 'organ'
+    this.engineMode = 'gm';    // 'classic' | 'studio' | 'gm'
+    this.gmBank = null;
+    this.gmBankPromise = null;
+    this.midiPack = null;
+    this.midiPackPromise = null;
+    this.midiNotes = [];
+    this.midiCursor = 0;
+    this.midiDurationSec = 0;
     this.onTrackChange = onTrackChange;
     this.onNoteStrike = onNoteStrike;
 
-    this.playlist = shuffleOrder(CAROLS.length);
+    this.playlist = Array.from({length: CAROLS.length}, (_, i) => i);
     this.trackPos = 0;
     this.schedTimer = null;
 
@@ -93,19 +93,63 @@ export class BellsPlayer {
 
     this.reverb = reverb;
     this.master = master;
+    this.musicBus = ctx.createGain();
+    this.musicBus.gain.value = 1.0;
+    this.musicBus.connect(master);
+    this.musicWetBus = ctx.createGain();
+    this.musicWetBus.gain.value = 1.0;
+    this.musicWetBus.connect(reverb);
     master.connect(tone);
     tone.connect(comp);
     tone.connect(reverb);
     reverb.connect(revGain);
     revGain.connect(comp);
     comp.connect(ctx.destination);
+    if (this.engineMode === 'gm') {
+      this._ensureGmBank();
+      this._ensureMidiPack();
+    }
   }
 
   _currentCarol() {
     return CAROLS[this.playlist[this.trackPos % this.playlist.length]];
   }
 
+  _silenceMusic(fadeSec = 0.06) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const now = ctx.currentTime;
+    const oldBus = this.musicBus;
+    const oldWet = this.musicWetBus;
+    this.musicBus = ctx.createGain();
+    this.musicBus.gain.value = 1.0;
+    this.musicBus.connect(this.master);
+    if (this.reverb) {
+      this.musicWetBus = ctx.createGain();
+      this.musicWetBus.gain.value = 1.0;
+      this.musicWetBus.connect(this.reverb);
+    }
+    const fadeOut = (node) => {
+      if (!node) return;
+      try {
+        node.gain.cancelScheduledValues(now);
+        node.gain.setValueAtTime(Math.max(0.0001, node.gain.value), now);
+        node.gain.exponentialRampToValueAtTime(0.0001, now + fadeSec);
+      } catch (_) {
+      }
+      setTimeout(() => {
+        try {
+          node.disconnect();
+        } catch (_) {
+        }
+      }, Math.ceil((fadeSec + 0.04) * 1000));
+    };
+    fadeOut(oldBus);
+    fadeOut(oldWet);
+  }
+
   _startTrack(now) {
+    this._silenceMusic();
     const carol = this._currentCarol();
     const melodyBeats = (carol.melody || []).reduce((acc, [, b]) => acc + b, 0);
     const bassBeats = Array.isArray(carol.bass) ? carol.bass.reduce((acc, [, b]) => acc + b, 0) : 0;
@@ -118,6 +162,7 @@ export class BellsPlayer {
     this.melodyNextTime = now + 0.15;
     this.bassNextTime = now + 0.15;
     this.lastAudibleEnd = now + 0.15;
+    this._prepareMidiForCurrentTrack();
     if (this.onTrackChange) this.onTrackChange(carol.title);
   }
 
@@ -134,24 +179,564 @@ export class BellsPlayer {
     return Math.min(0.95, vel + (Math.random() - 0.5) * 0.04);
   }
 
+  _tempoScale(voice = this.voice) {
+    if (voice === 'orchestra') return 1.0;
+    return voice === 'xylophone' ? 1.05 : (voice === 'organ' ? 0.94 : 0.88);
+  }
+
   setVoice(voice) {
-    if (voice === 'bells' || voice === 'organ' || voice === 'xylophone') {
-      this.voice = voice;
-    } else {
-      this.voice = 'xylophone';
+    const nextVoice = (voice === 'orchestra' || voice === 'bells' ||
+                       voice === 'organ' || voice === 'xylophone') ?
+        voice :
+        'orchestra';
+    const oldVoice = this.voice;
+    const oldScale = this._tempoScale(oldVoice);
+    const newScale = this._tempoScale(nextVoice);
+    this.voice = nextVoice;
+    if (this.playing && oldVoice !== nextVoice) this._silenceMusic();
+    if (this.playing && this.ctx && this.intermissionUntil === 0 &&
+        oldScale !== newScale) {
+      const now = this.ctx.currentTime;
+      const ratio = oldScale / newScale;
+      const elapsed = Math.max(0, now - (this.trackStartTime || now));
+      this.trackStartTime = now - elapsed * ratio;
     }
     return this.voice;
   }
 
   toggleVoice() {
-    const order = ['xylophone', 'bells', 'organ'];
+    const order = ['orchestra', 'xylophone', 'bells', 'organ'];
     const next = order[(order.indexOf(this.voice) + 1) % order.length];
     return this.setVoice(next);
   }
 
+  setEngineMode(mode) {
+    const next = (mode === 'studio' || mode === 'gm' || mode === 'classic') ?
+        mode :
+        'gm';
+    const changed = this.engineMode !== next;
+    this.engineMode = next;
+    if (changed && this.playing) this._silenceMusic();
+    if (next === 'gm') {
+      this._ensureGmBank();
+      this._ensureMidiPack();
+      this._prepareMidiForCurrentTrack();
+    }
+    return this.engineMode;
+  }
+
+  _ensureMidiPack() {
+    if (this.midiPack || this.midiPackPromise) return this.midiPackPromise;
+    const url = new URL('../assets/carols_midi.pack?v=2', import.meta.url);
+    this.midiPackPromise = fetch(
+        url).then((res) => (res.ok ? res.arrayBuffer() : null))
+                               .then((buf) => {
+                                 this.midiPack = parseSfmpPack(buf);
+                                 if (this.midiPack && this.playing)
+                                   this._prepareMidiForCurrentTrack();
+                                 return this.midiPack;
+                               })
+                               .catch(() => null);
+    return this.midiPackPromise;
+  }
+
+  _prepareMidiForCurrentTrack() {
+    this.midiNotes = [];
+    this.midiCursor = 0;
+    this.midiDurationSec = 0;
+    if (!this.midiPack) return;
+    const idx = this.playlist[this.trackPos % this.playlist.length];
+    if (idx < 0 || idx >= this.midiPack.ranges.length) return;
+    const [off, len] = this.midiPack.ranges[idx];
+    if (len <= 0) return;
+    const {events, durationSec} = parseSmf(this.midiPack.bytes, off, len);
+    const chProg = new Int16Array(16);
+    const chVol = new Float32Array(16).fill(1);
+    const chPan = new Float32Array(16);
+    const active = new Map();
+    const notes = [];
+    for (const ev of events) {
+      const ch = ev.ch & 0x0F;
+      if (ev.type === 2) {
+        chProg[ch] = ev.d1;
+      } else if (ev.type === 3) {
+        chVol[ch] = ev.d1 / 127;
+      } else if (ev.type === 4) {
+        chPan[ch] = (ev.d1 - 64) / 64;
+      } else if (ev.type === 0) {
+        const key = (ch << 8) | ev.d1;
+        const noteObj = {
+          timeSec: ev.timeSec,
+          durSec: 0.5,
+          ch,
+          midi: ev.d1,
+          vel: (ev.d2 / 127) * chVol[ch],
+          rawVel: ev.d2 / 127,
+          prog: chProg[ch],
+          pan: chPan[ch],
+        };
+        active.set(key, noteObj);
+        notes.push(noteObj);
+      } else if (ev.type === 1) {
+        const key = (ch << 8) | ev.d1;
+        const open = active.get(key);
+        if (open) {
+          open.durSec = Math.max(0.04, ev.timeSec - open.timeSec);
+          active.delete(key);
+        }
+      }
+    }
+    this.midiNotes = notes;
+    this.midiDurationSec = durationSec;
+    if (this.ctx && this.trackStartTime) {
+      const elapsed = Math.max(0, this.ctx.currentTime - this.trackStartTime);
+      while (this.midiCursor < notes.length &&
+             notes[this.midiCursor].timeSec < elapsed) {
+        this.midiCursor++;
+      }
+    }
+  }
+
+  _gmCutoffHz(prog, isDrum) {
+    if (isDrum) return 8500;
+    if (prog === 45 || prog === 46) return 5000;
+    if (prog === 47) return 1800;
+    if (prog <= 7) return 5400;
+    if (prog <= 15) return 6200;
+    if (prog <= 23) return 4200;
+    if (prog <= 31) return 4800;
+    if (prog <= 39) return 2800;
+    if (prog <= 55) return 3600;
+    if (prog <= 63) return 3800;
+    if (prog <= 79) return 4800;
+    return 4200;
+  }
+
+  _effectiveGmProg(rawProg, ch) {
+    if (ch === 9) return this.voice === 'organ' ? -1 : 128;
+    if (this.voice === 'orchestra') return rawProg;
+    if (this.voice === 'xylophone') {
+      const map = {0: 10, 1: 8, 2: 49, 3: 46, 4: 45, 5: 9};
+      return map[ch] !== undefined ? map[ch] : rawProg;
+    }
+    if (this.voice === 'bells') {
+      const map = {0: 14, 1: 9, 2: 49, 3: 46, 4: 43, 5: 60};
+      return map[ch] !== undefined ? map[ch] : rawProg;
+    }
+    if (this.voice === 'organ') {
+      const map = {0: 19, 1: 52, 2: 52, 3: 19, 4: 19, 5: 60};
+      return map[ch] !== undefined ? map[ch] : rawProg;
+    }
+    return rawProg;
+  }
+
+  toggleEngineMode() {
+    const order = ['classic', 'studio', 'gm'];
+    const next = order[(order.indexOf(this.engineMode) + 1) % order.length];
+    return this.setEngineMode(next);
+  }
+
+  _ensureGmBank() {
+    if (this.gmBank || this.gmBankPromise) return this.gmBankPromise;
+    const bankUrl = new URL('../assets/gm_holiday_bank.bin', import.meta.url);
+    this.gmBankPromise =
+        fetch(bankUrl)
+            .then((res) => (res.ok ? res.arrayBuffer() : null))
+            .then((buf) => {
+              if (!buf || buf.byteLength < 16) return null;
+              const dv = new DataView(buf);
+              const bytes = new Uint8Array(buf);
+              if (bytes[0] !== 0x53 || bytes[1] !== 0x46 || bytes[2] !== 0x47 ||
+                  bytes[3] !== 0x4D) {
+                return null;
+              }
+              const version = dv.getUint16(4, true);
+              const pCount = dv.getUint16(6, true);
+              const rCount = dv.getUint16(8, true);
+              const pcmCount = dv.getUint32(12, true);
+              const progOff = 16;
+              const regOff = progOff + pCount * 4;
+              const pcmOff = regOff + rCount * 40;
+              if (version !== 1 || buf.byteLength < pcmOff + pcmCount)
+                return null;
+
+              const progs = [];
+              for (let p = 0; p < pCount; p++) {
+                const o = progOff + p * 4;
+                progs.push({
+                  firstRegion: dv.getUint16(o, true),
+                  regionCount: dv.getUint16(o + 2, true),
+                });
+              }
+              const regs = [];
+              for (let r = 0; r < rCount; r++) {
+                const o = regOff + r * 40;
+                regs.push({
+                  rangeLow: bytes[o],
+                  rangeHigh: bytes[o + 1],
+                  isLooped: (bytes[o + 2] & 1) !== 0,
+                  tuningCents: dv.getInt16(o + 4, true),
+                  gainQ15: dv.getUint16(o + 6, true),
+                  waveOffset: dv.getUint32(o + 8, true),
+                  waveLength: dv.getUint32(o + 12, true),
+                  loopStart: dv.getUint32(o + 16, true),
+                  loopEnd: dv.getUint32(o + 20, true),
+                  attackSec: dv.getFloat32(o + 24, true),
+                  decaySec: dv.getFloat32(o + 28, true),
+                  sustainLevel: dv.getFloat32(o + 32, true),
+                  releaseSec: dv.getFloat32(o + 36, true),
+                });
+              }
+              const pcmSigned = new Int8Array(buf, pcmOff, pcmCount);
+              const waveCache = new Map();
+              this.gmBank = {progs, regs, pcmSigned, waveCache};
+              return this.gmBank;
+            })
+            .catch(() => null);
+    return this.gmBankPromise;
+  }
+
+  _inferTriadThird(carol, bassMidi, bassBeats) {
+    const rootPc = ((bassMidi % 12) + 12) % 12;
+    const startIdx = Math.max(0, this.melodyIdx - 1);
+    let coveredBeats = 0;
+    let idx = startIdx;
+    let hasMinor = false;
+    let hasMajor = false;
+    let hasSus4 = false;
+    while (idx < carol.melody.length && coveredBeats < bassBeats + 0.1) {
+      const [note, beats] = carol.melody[idx++];
+      const m = noteToMidi(note);
+      if (m !== null) {
+        const iv = ((m - rootPc) % 12 + 12) % 12;
+        if (iv === 3 || iv === 8 || iv === 10)
+          hasMinor = true;
+        else if (iv === 4 || iv === 9 || iv === 11)
+          hasMajor = true;
+        else if (iv === 5)
+          hasSus4 = true;
+      }
+      coveredBeats += beats;
+      if (idx - startIdx >= 5) break;
+    }
+    if (hasMinor && !hasMajor) return 3;
+    if (hasSus4 && !hasMajor && !hasMinor) return 5;
+    return 4;
+  }
+
+  _playKsHarp(midi, time, durationSec, velocity) {
+    const ctx = this.ctx;
+    const freq = midiToFreq(midi);
+    const len =
+        Math.max(16, Math.min(2048, Math.round(ctx.sampleRate / freq - 0.5)));
+    const totalSec = Math.min(durationSec + 1.2, 3.0);
+    const nSamp = Math.max(len + 1, Math.floor(totalSec * ctx.sampleRate));
+    const buf = ctx.createBuffer(1, nSamp, ctx.sampleRate);
+    const out = buf.getChannelData(0);
+    const ring = new Float32Array(len);
+    let lp = 0;
+    const periodScale = (2 * Math.PI) / len;
+    for (let k = 0; k < len; k++) {
+      const white = Math.random() * 2 - 1;
+      lp = lp * 0.55 + white * 0.45;
+      ring[k] = lp * 0.72 + Math.sin(k * periodScale) * 0.30;
+    }
+    const damp = 0.9964;
+    let rIdx = 0;
+    for (let i = 0; i < nSamp; i++) {
+      const nextIdx = (rIdx + 1 >= len) ? 0 : (rIdx + 1);
+      const avg = 0.5 * (ring[rIdx] + ring[nextIdx]) * damp;
+      ring[rIdx] = avg;
+      out[i] = avg;
+      rIdx = nextIdx;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = Math.max(-0.55, Math.min(0.55, (midi - 64) / 28));
+    const g = ctx.createGain();
+    g.gain.value = Math.min(0.42, velocity * 0.35);
+    src.connect(g);
+    g.connect(pan);
+    pan.connect(this.musicBus || this.master);
+    src.start(time);
+    this.lastAudibleEnd = Math.max(this.lastAudibleEnd, time + totalSec);
+  }
+
+  _strikeGm(
+      progSlot, midi, time, durationSec, velocity, panBias, lpCutoffHz,
+      gainScale, isBass = false, notify = false) {
+    const bank = this.gmBank;
+    if (!bank || progSlot < 0 || progSlot >= bank.progs.length) return false;
+    const prog = bank.progs[progSlot];
+    if (prog.regionCount <= 0) return false;
+    let reg = bank.regs[prog.firstRegion + prog.regionCount - 1];
+    let matched = false;
+    for (let r = prog.firstRegion; r < prog.firstRegion + prog.regionCount;
+         r++) {
+      const cand = bank.regs[r];
+      if (midi >= cand.rangeLow && midi <= cand.rangeHigh) {
+        reg = cand;
+        matched = true;
+        break;
+      }
+    }
+    if (progSlot === 128 && !matched) return false;
+    if (reg.waveLength <= 1) return false;
+
+    const ctx = this.ctx;
+    const key = `${reg.waveOffset}:${reg.waveLength}`;
+    let ab = bank.waveCache.get(key);
+    if (!ab) {
+      ab = ctx.createBuffer(1, reg.waveLength, 22050);
+      const ch = ab.getChannelData(0);
+      for (let i = 0; i < reg.waveLength; i++) {
+        ch[i] = bank.pcmSigned[reg.waveOffset + i] / 128;
+      }
+      bank.waveCache.set(key, ab);
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = ab;
+    src.playbackRate.setValueAtTime(
+        Math.pow(2, (midi + reg.tuningCents * 0.01) / 12), time);
+    if (reg.isLooped) {
+      src.loop = true;
+      src.loopStart = reg.loopStart / 22050;
+      src.loopEnd = reg.loopEnd / 22050;
+    }
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(lpCutoffHz, time);
+    lp.Q.value = 0.5;
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = Math.max(-0.68, Math.min(0.68, (midi - 69) / 26 + panBias));
+
+    const env = ctx.createGain();
+    const peak = Math.max(0.001, velocity * (reg.gainQ15 / 32768) * gainScale);
+    const atk = Math.max(0.004, reg.attackSec);
+    const dec = Math.max(0.02, reg.decaySec);
+    const sus = Math.max(0.0, Math.min(1.0, reg.sustainLevel));
+    const rel = Math.max(0.03, reg.releaseSec);
+    const tAtkEnd = time + atk;
+    const tHoldEnd = Math.max(tAtkEnd, time + durationSec);
+
+    env.gain.setValueAtTime(0.0001, time);
+    env.gain.linearRampToValueAtTime(peak, tAtkEnd);
+    if (sus < 0.001) {
+      env.gain.exponentialRampToValueAtTime(0.0001, tAtkEnd + dec);
+      src.stop(tAtkEnd + dec + 0.05);
+      this.lastAudibleEnd = Math.max(this.lastAudibleEnd, tAtkEnd + dec + 0.25);
+    } else {
+      const susGain = Math.max(0.0002, peak * sus);
+      env.gain.exponentialRampToValueAtTime(
+          susGain, Math.min(tHoldEnd, tAtkEnd + dec));
+      env.gain.setValueAtTime(susGain, tHoldEnd);
+      env.gain.exponentialRampToValueAtTime(0.0001, tHoldEnd + rel);
+      src.stop(tHoldEnd + rel + 0.05);
+      this.lastAudibleEnd =
+          Math.max(this.lastAudibleEnd, tHoldEnd + rel + 0.35);
+    }
+
+    src.connect(lp);
+    lp.connect(env);
+    env.connect(pan);
+    pan.connect(this.musicBus || this.master);
+    src.start(time);
+
+    if (notify && this.onNoteStrike) {
+      const delayMs = Math.max(0, (time - ctx.currentTime) * 1000);
+      setTimeout(() => {
+        if (this.playing) this.onNoteStrike(midi, velocity, isBass);
+      }, delayMs);
+    }
+    return true;
+  }
+
+  _strikeStudio(midi, time, durationSec, velocity, isBass, role) {
+    const ctx = this.ctx;
+    const freq = midiToFreq(midi);
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = Math.max(-0.65, Math.min(0.65, (midi - 72) / 26));
+    pan.connect(this.musicBus || this.master);
+
+    if (this.voice === 'xylophone' && (role === 3 || isBass)) {
+      this._playKsHarp(midi, time, durationSec, velocity);
+      return;
+    }
+    if ((this.voice === 'bells' || this.voice === 'orchestra') && role === 2) {
+      // Warm detuned string-ensemble pad (-5c, 0, +5c) with slow swell.
+      const atk = 0.15;
+      const hold = Math.max(0.18, durationSec * 0.88);
+      const rel = 0.48;
+      const env = ctx.createGain();
+      const peak = 0.11 * velocity;
+      env.gain.setValueAtTime(0.0001, time);
+      env.gain.linearRampToValueAtTime(peak, time + atk);
+      env.gain.setValueAtTime(peak, time + Math.max(atk, hold));
+      env.gain.exponentialRampToValueAtTime(
+          0.0001, time + Math.max(atk, hold) + rel);
+      env.connect(pan);
+      for (const detune of [-5, 0, 5]) {
+        const osc1 = ctx.createOscillator();
+        osc1.type = 'sine';
+        osc1.frequency.setValueAtTime(freq, time);
+        osc1.detune.setValueAtTime(detune, time);
+        const osc2 = ctx.createOscillator();
+        osc2.type = 'sine';
+        osc2.frequency.setValueAtTime(freq * 2, time);
+        osc2.detune.setValueAtTime(detune, time);
+        const g2 = ctx.createGain();
+        g2.gain.value = 0.28;
+        osc1.connect(env);
+        osc2.connect(g2);
+        g2.connect(env);
+        const stopAt = time + Math.max(atk, hold) + rel + 0.04;
+        osc1.start(time);
+        osc2.start(time);
+        osc1.stop(stopAt);
+        osc2.stop(stopAt);
+      }
+      this.lastAudibleEnd = Math.max(this.lastAudibleEnd, time + hold + rel);
+      return;
+    }
+    if (this.voice === 'xylophone' && !isBass) {
+      // FM Celesta carrier + decaying 3:1 modulator + crisp upper shimmer.
+      const dec = Math.max(0.95, Math.min(2.1, durationSec * 1.55 + 0.55));
+      const car = ctx.createOscillator();
+      car.type = 'sine';
+      car.frequency.setValueAtTime(freq, time);
+      const mod = ctx.createOscillator();
+      mod.type = 'sine';
+      mod.frequency.setValueAtTime(freq * 3, time);
+      const modGain = ctx.createGain();
+      modGain.gain.setValueAtTime(freq * 1.15, time);
+      modGain.gain.exponentialRampToValueAtTime(0.5, time + 0.075);
+      mod.connect(modGain);
+      modGain.connect(car.frequency);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, time);
+      env.gain.linearRampToValueAtTime(0.42 * velocity, time + 0.0025);
+      env.gain.exponentialRampToValueAtTime(0.0001, time + dec);
+      car.connect(env);
+      env.connect(pan);
+      car.start(time);
+      mod.start(time);
+      car.stop(time + dec + 0.04);
+      mod.stop(time + 0.12);
+
+      for (const [ratio, amp, decScale] of [
+               [2, 0.11, 0.48], [4, 0.045, 0.22]]) {
+        const f = freq * ratio;
+        if (f > 11500) continue;
+        const o = ctx.createOscillator();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(f, time);
+        const og = ctx.createGain();
+        og.gain.setValueAtTime(0.0001, time);
+        og.gain.linearRampToValueAtTime(amp * velocity, time + 0.002);
+        og.gain.exponentialRampToValueAtTime(0.0001, time + dec * decScale);
+        o.connect(og);
+        og.connect(pan);
+        o.start(time);
+        o.stop(time + dec * decScale + 0.04);
+      }
+      this.lastAudibleEnd = Math.max(this.lastAudibleEnd, time + dec * 0.85);
+      if (this.onNoteStrike) {
+        const delayMs = Math.max(0, (time - ctx.currentTime) * 1000);
+        setTimeout(() => {
+          if (this.playing) this.onNoteStrike(midi, velocity, isBass);
+        }, delayMs);
+      }
+      return;
+    }
+    if (this.voice === 'organ') {
+      if (!isBass && role === 0 && this.noiseBuf) {
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuf;
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = Math.min(2400, freq * 1.8);
+        const ng = ctx.createGain();
+        ng.gain.setValueAtTime(0.03 * velocity, time);
+        ng.gain.exponentialRampToValueAtTime(0.0001, time + 0.035);
+        src.connect(lp);
+        lp.connect(ng);
+        ng.connect(pan);
+        src.start(time);
+      }
+      this._strikeOrgan(
+          midi, time, durationSec, role === 2 ? velocity * 0.65 : velocity,
+          isBass);
+      return;
+    }
+    this._strikeBell(midi, time, durationSec, velocity, isBass, role);
+  }
+
+  _strikeRoleNote(midi, time, durationSec, velocity, isBass, role = 0) {
+    if (this.engineMode === 'gm' && this.gmBank) {
+      let ok = false;
+      if (this.voice === 'xylophone') {
+        if (role === 3) {
+          ok = this._strikeGm(
+              46, midi, time, durationSec + 0.35, velocity, -0.14, 5000, 0.38,
+              isBass);
+        } else if (isBass) {
+          ok = this._strikeGm(
+              45, midi, time, durationSec + 0.4, velocity, -0.12, 4600, 0.34,
+              true);
+        } else {
+          ok = this._strikeGm(
+              10, midi, time, durationSec, velocity, 0.12, 6200, 0.50, false,
+              true);
+          this._strikeGm(
+              8, midi, time, durationSec, velocity * 0.45, -0.08, 5600, 0.34,
+              false);
+        }
+      } else if (this.voice === 'bells' || this.voice === 'orchestra') {
+        if (role === 2 || isBass) {
+          ok = this._strikeGm(
+              49, midi, time, durationSec * 0.94, velocity, -0.10, 3400, 0.30,
+              isBass);
+        } else if (role === 4) {
+          ok = this._strikeGm(
+              9, midi, time, durationSec, velocity, 0.18, 6200, 0.28, false);
+        } else {
+          ok = this._strikeGm(
+              14, midi, time, durationSec + 0.4, velocity, 0.08, 5600, 0.48,
+              false, true);
+        }
+      } else {
+        if (role === 2) {
+          ok = this._strikeGm(
+              19, midi, time, durationSec * 0.95, velocity, -0.12, 4000, 0.28,
+              false);
+          this._strikeGm(
+              52, midi, time, durationSec * 0.95, velocity * 0.48, 0.12, 3000,
+              0.26, false);
+        } else {
+          ok = this._strikeGm(
+              19, midi, time, durationSec * 0.96, velocity,
+              isBass ? -0.10 : 0.04, isBass ? 2400 : 4400, isBass ? 0.34 : 0.44,
+              isBass, !isBass);
+        }
+      }
+      if (ok) return;
+    }
+    if (this.engineMode === 'studio' ||
+        (this.engineMode === 'gm' && !this.gmBank)) {
+      this._strikeStudio(midi, time, durationSec, velocity, isBass, role);
+      return;
+    }
+    this._strikeBell(midi, time, durationSec, velocity, isBass, role);
+  }
+
   _strikeOrgan(midi, time, durationSec, velocity = 0.7, isBass = false) {
     const ctx = this.ctx;
-    const freq = midiToFreq(isBass ? midi + 12 : midi);
+    const freq = midiToFreq(midi);
     const susDur = Math.max(0.14, durationSec * 0.96);
     const rel = isBass ? 0.24 : 0.16;
 
@@ -212,10 +797,10 @@ export class BellsPlayer {
 
     env.connect(pipeFilter);
     pipeFilter.connect(pan);
-    pan.connect(this.master);
+    pan.connect(this.musicBus || this.master);
     if (this.reverb) {
       pipeFilter.connect(wetSend);
-      wetSend.connect(this.reverb);
+      wetSend.connect(this.musicWetBus || this.reverb);
     }
 
     if (this.onNoteStrike) {
@@ -226,21 +811,21 @@ export class BellsPlayer {
     }
   }
 
-  _strikeBell(midi, time, durationSec, velocity = 0.7, isBass = false) {
+  _strikeBell(
+      midi, time, durationSec, velocity = 0.7, isBass = false, role = 0) {
     if (this.voice === 'organ') {
       this._strikeOrgan(midi, time, durationSec, velocity, isBass);
       return;
     }
     const ctx = this.ctx;
     const isXylo = this.voice === 'xylophone';
-    // Lift bass voices up an octave so they sit cleanly with the melody
-    const playMidi = isBass ? midi + 12 : midi;
+    const playMidi = midi;
     const freq = midiToFreq(playMidi);
 
     // Pan slightly left-to-right across the stereo stage by pitch
     const pan = ctx.createStereoPanner();
     pan.pan.value = Math.max(-0.65, Math.min(0.65, (playMidi - 72) / 26));
-    pan.connect(this.master);
+    pan.connect(this.musicBus || this.master);
 
     let baseDecay;
     let partials;
@@ -290,7 +875,8 @@ export class BellsPlayer {
       osc.frequency.setValueAtTime(f, time);
 
       const g = ctx.createGain();
-      const peak = amp * velocity * (isBass ? 0.38 : 0.74);
+      const peak =
+          amp * velocity * (role === 2 ? 0.28 : (isBass ? 0.38 : 0.74));
       g.gain.setValueAtTime(0.0001, time);
       g.gain.linearRampToValueAtTime(peak, time + (isXylo ? 0.0025 : (isBass ? 0.012 : 0.004)));
       g.gain.exponentialRampToValueAtTime(0.0001, time + dec);
@@ -329,38 +915,77 @@ export class BellsPlayer {
   }
 
   _tick() {
-    if (!this.playing || !this.ctx) return;
+    if (!this.playing || this.paused || !this.ctx) return;
     const now = this.ctx.currentTime;
     if (this.intermissionUntil > 0) {
       if (now >= this.intermissionUntil) {
         this.intermissionUntil = 0;
         this.trackPos = (this.trackPos + 1) % this.playlist.length;
-        if (this.trackPos === 0) this.playlist = shuffleOrder(CAROLS.length);
         this._startTrack(now);
       }
       return;
     }
 
     const carol = this._currentCarol();
-    // Gentle voice-specific pacing: Xylophone lively (1.05x), Organ stately (0.94x), Bells serene (0.88x)
-    const tempoScale = this.voice === 'xylophone' ? 1.05 : (this.voice === 'organ' ? 0.94 : 0.88);
-    const secPerBeat = 60 / (carol.bpm * tempoScale);
     const lookAhead = 0.22;
+    if (this.engineMode === 'gm' && this.gmBank && this.midiNotes.length > 0) {
+      while (this.midiCursor < this.midiNotes.length &&
+             this.trackStartTime + this.midiNotes[this.midiCursor].timeSec <
+                 now + lookAhead) {
+        const n = this.midiNotes[this.midiCursor++];
+        const eff = this._effectiveGmProg(n.prog, n.ch);
+        if (eff < 0) continue;
+        const isDrum = n.ch === 9;
+        const scale =
+            isDrum ? 0.34 : (n.ch === 0 ? 0.46 : (n.ch === 4 ? 0.40 : 0.32));
+        this._strikeGm(
+            eff, n.midi, this.trackStartTime + n.timeSec, n.durSec, n.vel,
+            n.pan * 0.5, this._gmCutoffHz(eff, isDrum), scale, n.ch === 4,
+            n.ch === 0);
+      }
+      if (this.midiCursor >= this.midiNotes.length &&
+          now >= this.trackStartTime + this.midiDurationSec) {
+        this.intermissionUntil = Math.max(now + 1.5, this.lastAudibleEnd + 1.2);
+      }
+      return;
+    }
+
+    // Gentle voice-specific pacing: Xylophone lively (1.05x), Organ stately (0.94x), Bells serene (0.88x)
+    const tempoScale = this._tempoScale(this.voice);
+    const secPerBeat = 60 / (carol.bpm * tempoScale);
+    const fancy = this.engineMode !== 'classic';
+    const phraseMul = fancy ?
+        (0.88 +
+         0.16 *
+             Math.sin(
+                 (this.melodyBeatPos * Math.PI) /
+                 Math.max(4.0, (carol.meter || 4) * 2.0))) :
+        1.0;
 
     while (this.melodyIdx < carol.melody.length && this.melodyNextTime < now + lookAhead) {
       const [note, beats] = carol.melody[this.melodyIdx++];
       const dur = beats * secPerBeat;
       const midi = noteToMidi(note);
       if (midi !== null) {
-        const vel = this._metricVelocity(this.melodyBeatPos, carol.meter, midi);
-        this._strikeBell(midi, this.melodyNextTime, dur, vel, false);
+        const vel =
+            this._metricVelocity(this.melodyBeatPos, carol.meter, midi) *
+            phraseMul;
+        this._strikeRoleNote(midi, this.melodyNextTime, dur, vel, false, 0);
+        const m = carol.meter || 4;
+        const inBar = ((this.melodyBeatPos % m) + m) % m;
+        if (fancy && this.voice === 'bells' && inBar < 0.08) {
+          this._strikeRoleNote(
+              Math.min(96, midi + 12), this.melodyNextTime, dur * 0.75,
+              vel * 0.34, false, 4);
+        }
         // Gentle xylophone decrescendo roll on long held notes (> 1.45s) so pitch stays alive
         if (this.voice === 'xylophone' && dur > 1.45) {
           const stepSec = Math.max(0.42, Math.min(0.65, secPerBeat));
           let tRoll = this.melodyNextTime + stepSec;
           let decayMul = 0.58;
           while (tRoll < this.melodyNextTime + dur - 0.25 && decayMul > 0.22) {
-            this._strikeBell(midi, tRoll, stepSec, vel * decayMul, false);
+            this._strikeRoleNote(
+                midi, tRoll, stepSec, vel * decayMul, false, 0);
             tRoll += stepSec;
             decayMul *= 0.76;
           }
@@ -377,18 +1002,47 @@ export class BellsPlayer {
         const midi = noteToMidi(note);
         if (midi !== null) {
           if (this.voice === 'xylophone' && beats >= 2.0) {
-            // Music-box broken-chord arpeggio (root -> fifth -> octave -> fifth) — zero chord clash!
-            const pattern = [0, 7, 12, 7];
-            const stepBeats = beats >= 6 ? 1.0 : (beats >= 4 ? 1.0 : 0.75);
+            // Music-box broken-chord arpeggio (root -> fifth -> octave ->
+            // octave+third)
+            const baseMidi = midi < 52 ? midi + 12 : midi;
+            const third = fancy ? this._inferTriadThird(carol, midi, beats) : 7;
+            const pattern = fancy ? [0, 7, 12, 12 + third] : [0, 7, 12, 7];
+            const role = fancy ? 3 : 1;
+            const stepBeats = 1.0;
             const nSteps = Math.max(2, Math.floor(beats / stepBeats));
             const stepDur = dur / nSteps;
             for (let k = 0; k < nSteps; k++) {
-              const arpMidi = midi + pattern[k % pattern.length];
-              const arpVel = k === 0 ? 0.50 : (0.30 + (k % 2 === 0 ? 0.06 : 0.0));
-              this._strikeBell(arpMidi, this.bassNextTime + k * stepDur, stepDur, arpVel, true);
+              const arpMidi = baseMidi + pattern[k % pattern.length];
+              const arpVel =
+                  (k === 0 ? 0.50 : (0.30 + (k % 2 === 0 ? 0.06 : 0.0))) *
+                  phraseMul;
+              const jitterSec = fancy ? (k % 2) * 0.008 : 0.0;
+              this._strikeRoleNote(
+                  arpMidi, this.bassNextTime + k * stepDur + jitterSec, stepDur,
+                  arpVel, true, role);
             }
+          } else if (fancy) {
+            const third = this._inferTriadThird(carol, midi, beats);
+            const bassMidi = midi < 48 ? midi + 12 : midi;
+            this._strikeRoleNote(
+                bassMidi, this.bassNextTime, dur, 0.52 * phraseMul, true, 1);
+            const innerRoot = bassMidi + 12;
+            const triad = [innerRoot, innerRoot + third, innerRoot + 7];
+            const rollSec = this.voice === 'xylophone' ?
+                0.012 :
+                (this.voice === 'organ' ? 0.014 : 0.0);
+            const padRole = this.voice === 'xylophone' ? 3 : 2;
+            triad.forEach((tm, ti) => {
+              if (tm <= 84) {
+                this._strikeRoleNote(
+                    tm, this.bassNextTime + ti * rollSec, dur, 0.28 * phraseMul,
+                    false, padRole);
+              }
+            });
           } else {
-            this._strikeBell(midi, this.bassNextTime, dur, 0.55, true);
+            const bassMidi = midi < 55 ? midi + 12 : midi;
+            this._strikeRoleNote(
+                bassMidi, this.bassNextTime, dur, 0.55, true, 1);
           }
         }
         this.bassNextTime += dur;
@@ -400,7 +1054,7 @@ export class BellsPlayer {
       : Math.max(this.melodyNextTime, this.lastAudibleEnd);
     const bassDone = !Array.isArray(carol.bass) || this.bassIdx >= carol.bass.length;
     if (this.melodyIdx >= carol.melody.length && bassDone && now >= Math.max(this.melodyNextTime, this.bassNextTime) - 0.1) {
-      this.intermissionUntil = endTime + 1.0;
+      this.intermissionUntil = endTime + 1.2;
     }
   }
 
@@ -416,6 +1070,7 @@ export class BellsPlayer {
   stop() {
     this.playing = false;
     this.paused = false;
+    this._silenceMusic();
     if (this.schedTimer) {
       clearInterval(this.schedTimer);
       this.schedTimer = null;
@@ -426,7 +1081,10 @@ export class BellsPlayer {
   pause() {
     if (!this.playing || !this.ctx || this.paused) return;
     this.paused = true;
-    this.ctx.suspend?.();
+    this._silenceMusic(0.04);
+    setTimeout(() => {
+      if (this.paused) this.ctx?.suspend?.();
+    }, 60);
   }
 
   resume() {
@@ -465,8 +1123,12 @@ export class BellsPlayer {
     if (this.intermissionUntil > 0) return 1;
     const carol = this._currentCarol();
     if (!carol) return 0;
-    const tempoScale = this.voice === 'xylophone' ? 1.05 : (this.voice === 'organ' ? 0.94 : 0.88);
-    const totalSec = Math.max(0.5, (this.trackTotalBeats || 1) * (60 / (carol.bpm * tempoScale)));
+    const totalSec = (this.engineMode === 'gm' && this.midiDurationSec > 0) ?
+        this.midiDurationSec :
+        Math.max(
+            0.5,
+            (this.trackTotalBeats || 1) *
+                (60 / (carol.bpm * this._tempoScale(this.voice))));
     const elapsed = Math.max(0, this.ctx.currentTime - (this.trackStartTime || this.ctx.currentTime));
     return Math.min(1, elapsed / totalSec);
   }

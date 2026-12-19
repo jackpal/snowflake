@@ -76,17 +76,27 @@ export class VirtualTrackball {
   constructor(initialQuat = quatIdentity()) {
     this.quat = quatNormalize(initialQuat);
     this.dragging = false;
+    this.hasUserRotated = false;
+    this.startVec = [0, 0, 1];
+    this.startQuat = this.quat;
     this.lastVec = [0, 0, 1];
     this.lastMoveTime = 0;
     // Inertial angular velocity (axis + rad/s) decayed smoothly after release
     this.angAxis = [0, 1, 0];
     this.angSpeed = 0;
-    this.damping = 2.8; // exponential decay rate (1/s): ~1.2 s graceful glide
+    this.damping = 1.8;  // exponential decay rate (1/s)
+  }
+
+  resetUserRotated() {
+    this.hasUserRotated = false;
   }
 
   begin(clientX, clientY, rect) {
     this.dragging = true;
-    this.lastVec = projectToTrackball(clientX, clientY, rect);
+    this.hasUserRotated = true;
+    this.startVec = projectToTrackball(clientX, clientY, rect);
+    this.startQuat = this.quat;
+    this.lastVec = this.startVec;
     this.lastMoveTime = performance.now();
     this.angSpeed = 0;
   }
@@ -95,20 +105,23 @@ export class VirtualTrackball {
     if (!this.dragging) return;
     const now = performance.now();
     const dt = Math.max(0.004, Math.min(0.08, (now - this.lastMoveTime) * 0.001));
-    this.lastMoveTime = now;
 
     const curVec = projectToTrackball(clientX, clientY, rect);
-    // Invert drag arc so the raytraced object moves with the pointer (natural grab feel)
+    // Exact path-independent Shoemake arcball from drag start (zero holonomy
+    // drift).
+    const dqTotal = quatFromUnitVectors(curVec, this.startVec);
+    this.quat = quatNormalize(quatMul(this.startQuat, dqTotal));
+    // Track incremental arc solely for release momentum.
     const dq = quatFromUnitVectors(curVec, this.lastVec);
-    this.quat = quatNormalize(quatMul(this.quat, dq));
     this.lastVec = curVec;
 
     // Extract instantaneous axis-angle angular velocity for smooth release momentum
     const sinHalf = Math.hypot(dq[0], dq[1], dq[2]);
     if (sinHalf > 1e-5) {
+      this.lastMoveTime = now;
       const angle = 2 * Math.atan2(sinHalf, Math.max(0, Math.min(1, dq[3])));
       this.angAxis = [dq[0] / sinHalf, dq[1] / sinHalf, dq[2] / sinHalf];
-      const instSpeed = Math.min(8.0, angle / dt);
+      const instSpeed = Math.min(7.0, angle / dt);
       // Low-pass filter so trackpad/mouse release never spikes wildly
       this.angSpeed = this.angSpeed * 0.35 + instSpeed * 0.65;
     }
@@ -117,7 +130,7 @@ export class VirtualTrackball {
   end() {
     this.dragging = false;
     // Clear stale momentum if the user paused before releasing
-    if (performance.now() - this.lastMoveTime > 90) {
+    if (performance.now() - this.lastMoveTime > 80) {
       this.angSpeed = 0;
     }
   }

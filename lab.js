@@ -5,23 +5,11 @@
  * Both share pure-ice PBR optics, Virtual Trackball + momentum, 3-pass Gaussian HDR bloom, and AgX.
  */
 
-import {
-  initWebGPU,
-  loadShaderModule,
-  createHdrTarget,
-  createBackdropPipeline,
-  createBlitPipeline,
-  createNeonBackdropPipeline,
-  createCrystalPipeline,
-  createVolumePipeline,
-  uploadVolumeTexture,
-  createHiResPipeline,
-  uploadHiResTexture,
-  createPostPipeline,
-} from './gpu.js?v=37';
-import { VirtualTrackball, quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
-import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
-import { ReiterGrower } from './reiter_grower.js?v=8';
+import {generateCrystalDna, HABITS, randomCrystalSeed} from './core/crystal_dna.js?v=8';
+import {quatFromAxisAngle, quatMul, quatNormalize, VirtualTrackball} from './core/trackball.js?v=5';
+
+import {createBackdropPipeline, createBlitPipeline, createCrystalPipeline, createHdrTarget, createHiResPipeline, createNeonBackdropPipeline, createPostPipeline, createVolumePipeline, initWebGPU, loadShaderModule, uploadHiResTexture, uploadVolumeTexture,} from './gpu.js?v=37';
+import {ReiterGrower} from './reiter_grower.js?v=9';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Holiday Neon'];
 const MATERIALS = ['Mixed', 'Pure Ice', 'Silver', 'Snow'];
@@ -177,6 +165,7 @@ function advanceShowcase(delta = 1) {
   }
   // Gently vary scale and studio slightly for an endless organic gallery feel
   state.scale = 1.02 + Math.random() * 0.24;
+  state.trackball.resetUserRotated();
   updateUI();
 }
 
@@ -204,13 +193,14 @@ function cycleShape(delta) {
     state.volIdx = (state.volIdx + delta + state.volumes.length) % state.volumes.length;
     ensureVolumeLoaded(state.volumes[state.volIdx]);
   }
+  state.trackball.resetUserRotated();
   updateUI();
 }
 
-function growNewReiter() {
+function growNewReiter(forceRestart = false, forcedRecipe = null) {
   state.reiterWantNew = true;
-  if (state.reiterGrower && !state.reiterGrower.active) {
-    state.reiterGrower.beginJob();
+  if (state.reiterGrower && (forceRestart || !state.reiterGrower.active)) {
+    state.reiterGrower.beginJob(null, forcedRecipe);
   }
   const total = state.reiterGrower?.active?.totalSteps || 480;
   state.reiterGrowingLabel = `Growing 0/${total} steps…`;
@@ -219,7 +209,11 @@ function growNewReiter() {
 
 function rerollSeed() {
   if (effectiveEngine() === 'reiter') {
-    growNewReiter();
+    const activeRecipe =
+        (state.reiterIdx >= 0 ? state.reiterHistory[state.reiterIdx]?.recipe :
+                                null) ||
+        state.reiterGrower?.active?.recipe || null;
+    growNewReiter(true, activeRecipe);
     return;
   }
   if (effectiveEngine() !== 'dna') {
@@ -245,6 +239,7 @@ function setMode(nextMode) {
     growNewReiter();
     return;
   }
+  state.trackball.resetUserRotated();
   updateUI();
 }
 
@@ -373,14 +368,22 @@ function bindControls(canvas, signal = null, isEmbedded = false) {
     }, opts);
   }
 
+  let activePointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
+    if (activePointerId !== null) return;
+    activePointerId = e.pointerId;
     state.trackball.begin(e.clientX, e.clientY, canvas.getBoundingClientRect());
     canvas.setPointerCapture(e.pointerId);
   }, opts);
   canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== activePointerId) return;
     state.trackball.move(e.clientX, e.clientY, canvas.getBoundingClientRect());
   }, opts);
-  const endDrag = () => { state.trackball.end(); };
+  const endDrag = (e) => {
+    if (e.pointerId !== activePointerId) return;
+    activePointerId = null;
+    state.trackball.end();
+  };
   canvas.addEventListener('pointerup', endDrag, opts);
   canvas.addEventListener('pointercancel', endDrag, opts);
 
@@ -605,14 +608,15 @@ export async function mountLab(canvas, host = null) {
   });
 
   const sceneFormat = 'rgba16float';
-  const [backdropMod, crystalMod, volumeMod, hiresMod, reiterMod, postMod] = await Promise.all([
-    loadShaderModule(device, './shaders/backdrop_wool.wgsl'),
-    loadShaderModule(device, './shaders/crystal_raytrace.wgsl'),
-    loadShaderModule(device, './shaders/crystal_volume_raytrace.wgsl'),
-    loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl'),
-    loadShaderModule(device, './shaders/sim_reiter.wgsl'),
-    loadShaderModule(device, './shaders/post_hdr.wgsl'),
-  ]);
+  const [backdropMod, crystalMod, volumeMod, hiresMod, reiterMod, postMod] =
+      await Promise.all([
+        loadShaderModule(device, './shaders/backdrop_wool.wgsl'),
+        loadShaderModule(device, './shaders/crystal_raytrace.wgsl'),
+        loadShaderModule(device, './shaders/crystal_volume_raytrace.wgsl'),
+        loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl?v=12'),
+        loadShaderModule(device, './shaders/sim_reiter.wgsl?v=4'),
+        loadShaderModule(device, './shaders/post_hdr.wgsl'),
+      ]);
 
   const backdrop = createBackdropPipeline(device, hdrCompactFormat, backdropMod);
   const blit = createBlitPipeline(device, sceneFormat);
@@ -754,6 +758,7 @@ export async function mountLab(canvas, host = null) {
   }
 
   let lastDraw = 0;
+  let lastRenderSig = '';
   const frameIntervalMs = 1000 / TARGET_FPS;
 
   function frame(now) {
@@ -774,6 +779,30 @@ export async function mountLab(canvas, host = null) {
     const dt = Math.min(Math.max(rawDt, 0), 0.1);
 
     const coasting = state.trackball.stepMomentum(dt);
+    const isStaticBg = state.studioMode === 1 || state.studioMode === 2;
+    const isGrowing = state.mode === 'reiter' && !!state.reiterGrower &&
+        state.reiterWantNew && !state.paused;
+    const isAutoAdvancing =
+        state.mode === 'showcase' && state.autoAdvance && !state.paused;
+    const isMoving = state.trackball.dragging || coasting ||
+        (!state.paused && !state.trackball.hasUserRotated);
+    const qPre = state.trackball.quat;
+    const engPre = effectiveEngine();
+    const renderSig = `${canvas.width}x${canvas.height}|${qPre[0].toFixed(6)},${
+        qPre[1].toFixed(6)},${qPre[2].toFixed(6)},${qPre[3].toFixed(6)}|${
+        state.scale.toFixed(5)}|${state.studioMode}|${effectiveMaterial()}|${
+        engPre}|${state.mode}|${state.hiresIdx}|${state.volIdx}|${
+        state.reiterIdx}|${state.reiterHistory.length}|${state.habitIdx}|${
+        state.dna?.seed ?? ''}|${state.ssaaSamples}|${state.hiresCache.size}|${
+        state.volCache.size}`;
+    if ((state.paused || (isStaticBg && !isAutoAdvancing)) && !isGrowing &&
+        !isMoving && renderSig === lastRenderSig) {
+      fpsAcc = 0;
+      fpsFrames = 0;
+      rafId = requestAnimationFrame(frame);
+      return;
+    }
+    lastRenderSig = renderSig;
     if (!state.paused && !state.trackball.dragging && !coasting) {
       state.elapsed += dt;
       if (state.mode === 'showcase' && state.autoAdvance) {
@@ -782,12 +811,14 @@ export async function mountLab(canvas, host = null) {
           advanceShowcase(1);
         }
       }
-      const tAxis = state.elapsed;
-      const ax = 0.14 * Math.sin(tAxis * 0.11);
-      const ay = 1.0;
-      const az = 0.08 * Math.cos(tAxis * 0.08);
-      const al = Math.hypot(ax, ay, az);
-      state.trackball.stepAuto([ax / al, ay / al, az / al], dt * 0.035);
+      if (!state.trackball.hasUserRotated) {
+        const tAxis = state.elapsed;
+        const ax = 0.14 * Math.sin(tAxis * 0.11);
+        const ay = 1.0;
+        const az = 0.08 * Math.cos(tAxis * 0.08);
+        const al = Math.hypot(ax, ay, az);
+        state.trackball.stepAuto([ax / al, ay / al, az / al], dt * 0.035);
+      }
     }
 
     const t = state.elapsed;

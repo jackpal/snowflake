@@ -7,23 +7,13 @@
  * - Uses per-flake scissor rects + per-slot uniform buffers for locked 30 fps on high-DPR displays.
  */
 
-import {
-  initWebGPU,
-  loadShaderModule,
-  createHdrTarget,
-  createBackdropPipeline,
-  createBlitPipeline,
-  createNeonBackdropPipeline,
-  createCrystalPipeline,
-  createHiResPipeline,
-  uploadHiResTexture,
-  createPostPipeline,
-} from './gpu.js?v=37';
-import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v=4';
-import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
-import { BellsPlayer } from './core/bells_synth.js?v=36';
-import { ReiterGrower } from './reiter_grower.js?v=8';
-import { mountLab } from './lab.js?v=63';
+import {BellsPlayer} from './core/bells_synth.js?v=44';
+import {generateCrystalDna, HABITS, randomCrystalSeed} from './core/crystal_dna.js?v=8';
+import {quatFromAxisAngle, quatMul, quatNormalize} from './core/trackball.js?v=5';
+
+import {createBackdropPipeline, createBlitPipeline, createCrystalPipeline, createHdrTarget, createHiResPipeline, createNeonBackdropPipeline, createPostPipeline, initWebGPU, loadShaderModule, uploadHiResTexture,} from './gpu.js?v=37';
+import {mountLab} from './lab.js?v=64';
+import {ReiterGrower} from './reiter_grower.js?v=9';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Holiday Neon'];
 const MATERIALS = ['Mixed', 'Pure Ice', 'Silver', 'Snow'];
@@ -50,7 +40,9 @@ function saveSettings() {
       materialKey: MATERIAL_KEYS[state.materialMode] || 'mixed',
       cycleMode: state.cycleMode,
       renderMode: state.activeMode,
-      musicVoice: state.bells?.voice || state.savedVoice || 'xylophone',
+      musicVoice: state.bells?.voice || state.savedVoice || 'orchestra',
+      musicEngine: state.bells?.engineMode || state.savedEngine || 'gm',
+      audioDefaultsV2: true,
     }));
   } catch (_) {}
 }
@@ -58,26 +50,37 @@ function saveSettings() {
 const initialSettings = loadSettings();
 
 const state = {
-  studioMode: Number.isInteger(initialSettings.studioMode) && initialSettings.studioMode >= 0 && initialSettings.studioMode < STUDIOS.length
-    ? initialSettings.studioMode
-    : 3, // Default: Christmas Tree W-garland bokeh
-  materialMode: MATERIAL_KEYS.includes(initialSettings.materialKey)
-    ? MATERIAL_KEYS.indexOf(initialSettings.materialKey)
-    : 0, // Default: Mixed (Pure Ice + Silver + Matte Snow together)
-  cycleMode: CYCLE_MODES.includes(initialSettings.cycleMode)
-    ? initialSettings.cycleMode
-    : (initialSettings.autoCycle === true ? 'both' : 'backdrop'), // Default: cycle backdrop while keeping Mixed rendering
+  studioMode: Number.isInteger(initialSettings.studioMode) &&
+          initialSettings.studioMode >= 0 &&
+          initialSettings.studioMode < STUDIOS.length ?
+      initialSettings.studioMode :
+      3,  // Default: Christmas Tree W-garland bokeh
+  materialMode: MATERIAL_KEYS.includes(initialSettings.materialKey) ?
+      MATERIAL_KEYS.indexOf(initialSettings.materialKey) :
+      0,  // Default: Mixed (Pure Ice + Silver + Matte Snow together)
+  cycleMode: CYCLE_MODES.includes(initialSettings.cycleMode) ?
+      initialSettings.cycleMode :
+      (initialSettings.autoCycle === true ?
+           'both' :
+           'backdrop'),  // Default: cycle backdrop while keeping Mixed
+                         // rendering
   cycleTimer: 0,
-  savedVoice: ['xylophone', 'bells', 'organ'].includes(initialSettings.musicVoice)
-    ? initialSettings.musicVoice
-    : 'xylophone',
+  savedVoice: initialSettings.audioDefaultsV2 &&
+          ['orchestra', 'xylophone', 'bells', 'organ'].includes(
+              initialSettings.musicVoice) ?
+      initialSettings.musicVoice :
+      'orchestra',
+  savedEngine: initialSettings.audioDefaultsV2 &&
+          ['classic', 'studio', 'gm'].includes(initialSettings.musicEngine) ?
+      initialSettings.musicEngine :
+      'gm',
   dirty: true,
   paused: false,
   uiHidden: false,
   ssaaSamples: (window.devicePixelRatio || 1) >= 1.5 ? 1 : 2,
   atlas: [],
   atlasIdx: 0,
-  texCache: new Map(), // id -> { texture, view }
+  texCache: new Map(),  // id -> { texture, view }
   slots: [],
   elapsed: 0,
   lastTime: performance.now(),
@@ -88,8 +91,8 @@ const state = {
   backdropTarget: null,
   reiterGrower: null,
   reiterQueue: [],
-  activeMode: '3d', // '3d' | '2d'
-  activeView: 'screensaver', // 'screensaver' | 'lab'
+  activeMode: '3d',           // '3d' | '2d'
+  activeView: 'screensaver',  // 'screensaver' | 'lab'
   labHandle: null,
   renderGen: 0,
   rafId: 0,
@@ -618,6 +621,7 @@ function startDevChannels() {
 
 function updateMusicUI(title = '') {
   const btn = document.getElementById('btn-music');
+  const engineBtn = document.getElementById('btn-engine');
   const voiceBtn = document.getElementById('btn-voice');
   const skipBtn = document.getElementById('btn-skip');
   const meta = document.getElementById('track-meta');
@@ -627,10 +631,20 @@ function updateMusicUI(title = '') {
     btn.classList.toggle('active', on);
     btn.setAttribute('aria-pressed', String(on));
   }
+  if (engineBtn) {
+    engineBtn.style.display = on ? '' : 'none';
+    const eLabels = {classic: 'Classic', studio: 'Studio', gm: 'GM'};
+    engineBtn.textContent = eLabels[state.bells?.engineMode] || 'GM';
+  }
   if (voiceBtn) {
     voiceBtn.style.display = on ? '' : 'none';
-    const labels = { xylophone: 'Music Box', bells: 'Bells', organ: 'Organ' };
-    voiceBtn.textContent = labels[state.bells?.voice] || 'Music Box';
+    const labels = {
+      orchestra: 'Orchestra',
+      xylophone: 'Music Box',
+      bells: 'Bells',
+      organ: 'Organ'
+    };
+    voiceBtn.textContent = labels[state.bells?.voice] || 'Orchestra';
   }
   if (skipBtn) skipBtn.style.display = on ? '' : 'none';
   if (meta) {
@@ -655,6 +669,7 @@ function bindUI() {
     },
   });
   state.bells.setVoice(state.savedVoice);
+  state.bells.setEngineMode(state.savedEngine);
 
   const studioBtn = document.getElementById('btn-studio');
   if (studioBtn) studioBtn.textContent = STUDIOS[state.studioMode];
@@ -744,6 +759,12 @@ function bindUI() {
     updateMusicUI(state.bells.currentTitle());
     bumpIdleChrome();
   });
+  document.getElementById('btn-engine')?.addEventListener('click', () => {
+    state.bells.toggleEngineMode();
+    saveSettings();
+    updateMusicUI(state.bells.currentTitle());
+    bumpIdleChrome();
+  });
   document.getElementById('btn-voice')?.addEventListener('click', () => {
     state.bells.toggleVoice();
     saveSettings();
@@ -774,6 +795,8 @@ function bindUI() {
     else if (e.key === 'c' || e.key === 'C') document.getElementById('btn-material')?.click();
     else if (e.key === 't' || e.key === 'T') document.getElementById('btn-cycle')?.click();
     else if (e.key === 'u' || e.key === 'U') document.getElementById('btn-music').click();
+    else if (e.key === 'e' || e.key === 'E')
+      document.getElementById('btn-engine')?.click();
     else if (e.key === 'v' || e.key === 'V') document.getElementById('btn-voice')?.click();
     else if (e.key === 'n' || e.key === 'N') document.getElementById('btn-skip').click();
     else if (e.key === ' ') document.getElementById('btn-pause').click();
@@ -1376,14 +1399,15 @@ async function startWebGPU3D(canvas, myGen) {
   });
 
   const sceneFormat = 'rgba16float';
-  const [backdropMod, crystalMod, hiresMod, reiterMod, postMod, manifest] = await Promise.all([
-    loadShaderModule(device, './shaders/backdrop_wool.wgsl'),
-    loadShaderModule(device, './shaders/crystal_raytrace.wgsl'),
-    loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl'),
-    loadShaderModule(device, './shaders/sim_reiter.wgsl'),
-    loadShaderModule(device, './shaders/post_hdr.wgsl'),
-    manifestPromise,
-  ]);
+  const [backdropMod, crystalMod, hiresMod, reiterMod, postMod, manifest] =
+      await Promise.all([
+        loadShaderModule(device, './shaders/backdrop_wool.wgsl'),
+        loadShaderModule(device, './shaders/crystal_raytrace.wgsl'),
+        loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl?v=12'),
+        loadShaderModule(device, './shaders/sim_reiter.wgsl?v=4'),
+        loadShaderModule(device, './shaders/post_hdr.wgsl'),
+        manifestPromise,
+      ]);
   if (myGen !== state.renderGen) return;
 
   const backdrop = createBackdropPipeline(device, hdrCompactFormat, backdropMod);
@@ -1509,7 +1533,8 @@ async function startWebGPU3D(canvas, myGen) {
     const zx = 2 * (qx * qz + qy * qw);
     const zy = 2 * (qy * qz - qx * qw);
     const hz = Math.max(maxHalfZ || 0.08, 0.04) + 0.03;
-    const proj = scale / (2.35 * 0.62);
+    const D = 2.35 / Math.max(scale, 0.12);
+    const proj = 1.0 / (Math.max(0.25, D - 0.92) * 0.62);
     const hx = (Math.abs(xx) + Math.abs(yx) + Math.abs(zx) * hz) * proj * 1.10;
     const hy = (Math.abs(xy) + Math.abs(yy) + Math.abs(zy) * hz) * proj * 1.10;
     return [hx, hy];

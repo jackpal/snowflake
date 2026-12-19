@@ -92,9 +92,15 @@ export class ReiterGrower {
     this.totalCells = gridSize * gridSize;
     const byteSize = this.totalCells * 4;
 
+    this.maxUniformSlots = 64;
+    this.uniformStride = 256;
     this.uniformBuf = device.createBuffer({
       size: 32,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.uniformStagingBuf = device.createBuffer({
+      size: this.maxUniformSlots * this.uniformStride,
+      usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
     });
     this.uData = new ArrayBuffer(32);
     this.uU32 = new Uint32Array(this.uData);
@@ -224,8 +230,10 @@ export class ReiterGrower {
   }
 
   /** Begin growing a brand-new unique Reiter crystal in the background (non-blocking). */
-  beginJob(totalSteps = null) {
-    const recipe = this._pickRecipe();
+  beginJob(totalSteps = null, forcedRecipe = null) {
+    const recipe = forcedRecipe ?
+        {...forcedRecipe, stages: forcedRecipe.stages.map((s) => ({...s}))} :
+        this._pickRecipe();
     const isTwin12 = !recipe.isPlate && Math.random() < 0.18;
     const resolvedSteps = totalSteps || Math.round(recipe.steps * (this.gridSize / 256));
     const rawSeed = (Math.random() * 0x7fffffff) >>> 0;
@@ -242,7 +250,7 @@ export class ReiterGrower {
       for (const [dx, dy] of ring) this.initArr[(mid + dy) * n + (mid + dx)] = 1.0;
     } else if (embryoRoll < 0.32 && !isTwin12) {
       // 3-fold trigonal embryo -> rare natural triangular / 3-lobed snowflakes
-      const tri = [[0, -2], [-2, 1], [2, 1], [0, 0]];
+      const tri = [[0, -2], [-2, 1], [1, 1], [0, 0]];
       for (const [dx, dy] of tri) this.initArr[(mid + dy) * n + (mid + dx)] = 1.0;
     } else {
       this.initArr[mid * n + mid] = 1.0;
@@ -273,22 +281,32 @@ export class ReiterGrower {
     }
     const job = this.active;
     const wg = Math.ceil(this.gridSize / 8);
-    const toRun = Math.min(stepsPerFrame, job.totalSteps - job.step);
+    const toRun = Math.min(
+        stepsPerFrame, job.totalSteps - job.step, this.maxUniformSlots);
     const willFinish = job.step + toRun >= job.totalSteps;
 
-    const st = this._stageFor(job.recipe, job.step, job.totalSteps);
-    this.uU32[0] = this.gridSize;
-    this.uU32[1] = job.step;
-    this.uU32[2] = job.totalSteps;
-    this.uU32[3] = job.seed;
-    this.uF32[4] = st.beta;
-    this.uF32[5] = st.gamma;
-    this.uF32[6] = st.alpha;
-    this.uF32[7] = 0.035; // gentle natural symmetry-breaking jitter
-    this.device.queue.writeBuffer(this.uniformBuf, 0, this.uData);
+    // Upload one 256-byte-aligned uniform slice per step so stage/age updates
+    // accurately each iteration.
+    for (let k = 0; k < toRun; k++) {
+      const stepIdx = job.step + k;
+      const st = this._stageFor(job.recipe, stepIdx, job.totalSteps);
+      this.uU32[0] = this.gridSize;
+      this.uU32[1] = stepIdx;
+      this.uU32[2] = job.totalSteps;
+      this.uU32[3] = job.seed;
+      this.uF32[4] = st.beta;
+      this.uF32[5] = st.gamma;
+      this.uF32[6] = st.alpha;
+      this.uF32[7] = 0.035;  // gentle natural symmetry-breaking jitter
+      this.device.queue.writeBuffer(
+          this.uniformStagingBuf, k * this.uniformStride, this.uData);
+    }
 
     const encoder = this.device.createCommandEncoder();
     for (let k = 0; k < toRun; k++) {
+      encoder.copyBufferToBuffer(
+          this.uniformStagingBuf, k * this.uniformStride, this.uniformBuf, 0,
+          32);
       const pass = encoder.beginComputePass();
       pass.setPipeline(this.stepPipe);
       pass.setBindGroup(0, job.parity === 0 ? this.stepBgA : this.stepBgB);
@@ -326,13 +344,16 @@ export class ReiterGrower {
     const result = {
       id: job.id,
       code: job.recipe.code,
-      name: `${job.recipe.name} #${(job.seed & 0xffff).toString(16).toUpperCase().padStart(4, '0')}`,
+      name: `${job.recipe.name} #${
+          (job.seed & 0xffff).toString(16).toUpperCase().padStart(4, '0')}`,
       texture,
       view,
       max_half_z: job.recipe.isPlate ? 0.095 : 0.068,
-      sdf_scale: 28.0 / this.gridSize, // matches [-7, +7] px mapped over [0, 1] in world [-1, +1]
+      sdf_scale: 28.0 / this.gridSize,  // matches [-7, +7] px mapped over [0,
+                                        // 1] in world [-1, +1]
       cells: this.totalCells,
       isLiveReiter: true,
+      recipe: job.recipe,
     };
     this.active = null;
     this.beginJob(); // Immediately start growing the next unique crystal in the background!
@@ -342,6 +363,7 @@ export class ReiterGrower {
   destroy() {
     try {
       this.uniformBuf.destroy();
+      this.uniformStagingBuf.destroy();
       this.bufA.destroy();
       this.bufB.destroy();
       this.ageBuf.destroy();

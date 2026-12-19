@@ -109,34 +109,45 @@ fn sample_hex_bake(tx: f32, ty: f32, n: i32) -> vec4<f32> {
   let frozen = s_in[idx] >= 1.0;
   let age = age_buf[idx];
 
-  // 13x13 chamfer search (radius 6 px) for smooth signed distance with zero CPU readback.
+  // 13x13 search (radius 6 px) with continuous sub-texel Euclidean distance and smoothed age.
   var min_d2 = 49.0;
   var edge_age_diff = 0.0;
+  var age_sum = select(0.0, age, frozen);
+  var age_cnt = select(0.0, 1.0, frozen);
+  let fx = mid + tx;
+  let fy = mid * 0.8660254 + ty;
   for (var dy: i32 = -6; dy <= 6; dy = dy + 1) {
     let sy = clamp(y + dy, 0, n - 1);
+    let s_cx_off = select(0.0, 0.5, (sy & 1) == 1);
+    let s_cy = f32(sy) * 0.8660254;
     for (var dx: i32 = -6; dx <= 6; dx = dx + 1) {
       let sx = clamp(x + dx, 0, n - 1);
       let s_idx = u32(sy * n + sx);
       let s_frz = s_in[s_idx] >= 1.0;
       if (s_frz != frozen) {
-        let fx = f32(dx) + select(0.0, 0.5, (sy & 1) == 1) - select(0.0, 0.5, (y & 1) == 1);
-        let fy = f32(dy) * 0.8660254;
-        let d2 = fx * fx + fy * fy;
+        let ddx = (f32(sx) + s_cx_off) - fx;
+        let ddy = s_cy - fy;
+        let d2 = ddx * ddx + ddy * ddy;
         if (d2 < min_d2) { min_d2 = d2; }
       }
       if (frozen && s_frz && abs(dx) <= 1 && abs(dy) <= 1) {
-        edge_age_diff = max(edge_age_diff, abs(age - age_buf[s_idx]));
+        let sa = age_buf[s_idx];
+        edge_age_diff = max(edge_age_diff, abs(age - sa));
+        age_sum = age_sum + sa;
+        age_cnt = age_cnt + 1.0;
       }
     }
   }
 
-  let dist_px = sqrt(min_d2);
+  let dist_px = max(0.0, sqrt(min_d2) - 0.5);
   let signed_px = select(-dist_px, dist_px, frozen);
   let r_sdf = clamp(0.5 + signed_px / 14.0, 0.0, 1.0);
-  let bevel = smoothstep(0.0, 5.2, signed_px);
-  let core_taper = 1.0 - 0.30 * clamp(length(vec2<f32>(tx, ty)) / mid, 0.0, 1.0);
-  let terrace = 0.96 + 0.04 * sin(age * 12.566);
-  let g_thick = select(0.0, clamp(bevel * core_taper * terrace, 0.14, 1.0), frozen);
+  let bevel = smoothstep(0.0, 4.2, signed_px);
+  let core_taper = 1.0 - 0.25 * clamp(length(vec2<f32>(tx, ty)) / mid, 0.0, 1.0);
+  let smooth_age = select(0.0, age_sum / max(age_cnt, 1.0), frozen);
+  let terrace = 0.96 + 0.04 * sin(smooth_age * 12.566);
+  // Extend g_thick smoothly past the silhouette to avoid filtering across a sharp cliff.
+  let g_thick = clamp((0.36 + 0.64 * bevel) * core_taper * terrace, 0.28, 1.0);
   let b_cav = select(0.0, clamp(edge_age_diff * 2.2 + (1.0 - bevel) * 0.25, 0.0, 1.0), frozen);
   return vec4<f32>(r_sdf, g_thick, b_cav, select(0.0, age, frozen));
 }
