@@ -613,7 +613,7 @@ export async function mountLab(canvas, host = null) {
         loadShaderModule(device, './shaders/backdrop_wool.wgsl'),
         loadShaderModule(device, './shaders/crystal_raytrace.wgsl'),
         loadShaderModule(device, './shaders/crystal_volume_raytrace.wgsl'),
-        loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl?v=12'),
+        loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl?v=13'),
         loadShaderModule(device, './shaders/sim_reiter.wgsl?v=4'),
         loadShaderModule(device, './shaders/post_hdr.wgsl'),
       ]);

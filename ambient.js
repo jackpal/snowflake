@@ -7,12 +7,12 @@
  * - Uses per-flake scissor rects + per-slot uniform buffers for locked 30 fps on high-DPR displays.
  */
 
-import {BellsPlayer} from './core/bells_synth.js?v=45';
+import {BellsPlayer} from './core/bells_synth.js?v=47';
 import {generateCrystalDna, HABITS, randomCrystalSeed} from './core/crystal_dna.js?v=8';
 import {quatFromAxisAngle, quatMul, quatNormalize} from './core/trackball.js?v=5';
 
 import {createBackdropPipeline, createBlitPipeline, createCrystalPipeline, createHdrTarget, createHiResPipeline, createNeonBackdropPipeline, createPostPipeline, initWebGPU, loadShaderModule, uploadHiResTexture,} from './gpu.js?v=37';
-import {mountLab} from './lab.js?v=64';
+import {mountLab} from './lab.js?v=65';
 import {ReiterGrower} from './reiter_grower.js?v=9';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Holiday Neon'];
@@ -623,6 +623,7 @@ function updateMusicUI(title = '') {
   const btn = document.getElementById('btn-music');
   const engineBtn = document.getElementById('btn-engine');
   const voiceBtn = document.getElementById('btn-voice');
+  const prevTrackBtn = document.getElementById('btn-prev-track');
   const skipBtn = document.getElementById('btn-skip');
   const meta = document.getElementById('track-meta');
   const on = !!state.bells?.playing;
@@ -646,6 +647,7 @@ function updateMusicUI(title = '') {
     };
     voiceBtn.textContent = labels[state.bells?.voice] || 'Orchestra';
   }
+  if (prevTrackBtn) prevTrackBtn.style.display = on ? '' : 'none';
   if (skipBtn) skipBtn.style.display = on ? '' : 'none';
   if (meta) {
     if (on && title) {
@@ -771,6 +773,11 @@ function bindUI() {
     updateMusicUI(state.bells.currentTitle());
     bumpIdleChrome();
   });
+  document.getElementById('btn-prev-track')?.addEventListener('click', () => {
+    state.bells.prev();
+    updateMusicUI(state.bells.currentTitle());
+    bumpIdleChrome();
+  });
   document.getElementById('btn-skip').addEventListener('click', () => {
     state.bells.skip();
     updateMusicUI(state.bells.currentTitle());
@@ -798,6 +805,8 @@ function bindUI() {
     else if (e.key === 'e' || e.key === 'E')
       document.getElementById('btn-engine')?.click();
     else if (e.key === 'v' || e.key === 'V') document.getElementById('btn-voice')?.click();
+    else if (e.key === 'p' || e.key === 'P')
+      document.getElementById('btn-prev-track')?.click();
     else if (e.key === 'n' || e.key === 'N') document.getElementById('btn-skip').click();
     else if (e.key === ' ') document.getElementById('btn-pause').click();
     else if (e.key === 'f' || e.key === 'F') document.getElementById('btn-fs').click();
@@ -1403,7 +1412,7 @@ async function startWebGPU3D(canvas, myGen) {
       await Promise.all([
         loadShaderModule(device, './shaders/backdrop_wool.wgsl'),
         loadShaderModule(device, './shaders/crystal_raytrace.wgsl'),
-        loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl?v=12'),
+        loadShaderModule(device, './shaders/crystal_hires_raytrace.wgsl?v=13'),
         loadShaderModule(device, './shaders/sim_reiter.wgsl?v=4'),
         loadShaderModule(device, './shaders/post_hdr.wgsl'),
         manifestPromise,

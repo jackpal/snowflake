@@ -70,7 +70,7 @@ fn sample_hd(p: vec3<f32>) -> vec3<f32> {
   let bx = max(0.0, abs(p.x) - 0.995);
   let by = max(0.0, abs(p.y) - 0.995);
   if (bx > 0.0 || by > 0.0) {
-    d = max(d, length(vec2<f32>(bx, by)) + 0.001);
+    d = max(d, length(vec2<f32>(bx, by)) + max(0.02, sdf_s * 0.5));
   }
   return vec3<f32>(d, tex.b, tex.a);
 }
@@ -322,7 +322,7 @@ fn trace_hd_ray(
       let cur = p + dir * t;
       let res = sample_hd(cur);
       let sdist = select(res.x, -res.x, inside);
-      if (bounce == 0 && sdist < min_d) {
+      if (bounce == 0 && sdist < min_d && abs(cur.x) < 0.99 && abs(cur.y) < 0.99) {
         min_d = sdist;
         best_p = cur;
         best_cav = res.y;

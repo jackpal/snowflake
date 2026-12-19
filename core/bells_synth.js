@@ -227,7 +227,7 @@ export class BellsPlayer {
 
   _ensureMidiPack() {
     if (this.midiPack || this.midiPackPromise) return this.midiPackPromise;
-    const url = new URL('../assets/carols_midi.pack?v=2', import.meta.url);
+    const url = new URL('../assets/carols_midi.pack?v=3', import.meta.url);
     this.midiPackPromise = fetch(
         url).then((res) => (res.ok ? res.arrayBuffer() : null))
                                .then((buf) => {
@@ -1104,11 +1104,20 @@ export class BellsPlayer {
     return true;
   }
 
-  skip() {
+  stepTrack(delta) {
     if (!this.playing || !this.ctx) return;
     this.intermissionUntil = 0;
-    this.trackPos = (this.trackPos + 1) % this.playlist.length;
+    const n = this.playlist.length;
+    this.trackPos = ((this.trackPos + delta) % n + n) % n;
     this._startTrack(this.ctx.currentTime);
+  }
+
+  prev() {
+    this.stepTrack(-1);
+  }
+
+  skip() {
+    this.stepTrack(1);
   }
 
   setVolume(v) {
