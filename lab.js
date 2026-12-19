@@ -13,7 +13,7 @@ import {ReiterGrower} from './reiter_grower.js?v=9';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Holiday Neon'];
 const MATERIALS = ['Mixed', 'Pure Ice', 'Silver', 'Snow'];
-const TARGET_FPS = 30; // Locked at 30 Hz across desktop and iOS for cool, steady rendering.
+const DEFAULT_FPS = 30;
 
 const INITIAL_QUAT = quatNormalize(
   quatMul(quatFromAxisAngle([0, 1, 0], 0.22), quatFromAxisAngle([1, 0, 0], 0.36))
@@ -759,7 +759,7 @@ export async function mountLab(canvas, host = null) {
 
   let lastDraw = 0;
   let lastRenderSig = '';
-  const frameIntervalMs = 1000 / TARGET_FPS;
+  let targetFps = host?.getTargetFps?.() || DEFAULT_FPS;
 
   function frame(now) {
     if (!alive) {
@@ -767,8 +767,9 @@ export async function mountLab(canvas, host = null) {
       return;
     }
     const sinceLast = now - lastDraw;
-    // Stay strictly vsync-locked inside rAF (29.3ms threshold locks cleanly to 2nd 60Hz / 4th 120Hz vsync).
-    if (sinceLast < frameIntervalMs - 4.0) {
+    const frameIntervalMs = 1000 / targetFps;
+    const margin = targetFps >= 120 ? 1.5 : 4.0;
+    if (sinceLast < frameIntervalMs - margin) {
       rafId = requestAnimationFrame(frame);
       return;
     }
@@ -1115,6 +1116,9 @@ export async function mountLab(canvas, host = null) {
     },
     setPaused(p) {
       state.paused = p;
+    },
+    setTargetFps(fps) {
+      if (fps > 0) targetFps = fps;
     },
   };
 }

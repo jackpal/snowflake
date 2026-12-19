@@ -12,7 +12,7 @@ import {generateCrystalDna, HABITS, randomCrystalSeed} from './core/crystal_dna.
 import {quatFromAxisAngle, quatMul, quatNormalize} from './core/trackball.js?v=5';
 
 import {createBackdropPipeline, createBlitPipeline, createCrystalPipeline, createHdrTarget, createHiResPipeline, createNeonBackdropPipeline, createPostPipeline, initWebGPU, loadShaderModule, uploadHiResTexture,} from './gpu.js?v=37';
-import {mountLab} from './lab.js?v=65';
+import {mountLab} from './lab.js?v=66';
 import {ReiterGrower} from './reiter_grower.js?v=9';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Holiday Neon'];
@@ -21,7 +21,7 @@ const MATERIAL_KEYS = ['mixed', 'ice', 'silver', 'snow'];
 const CYCLE_MODES = ['off', 'backdrop', 'material', 'both'];
 const CYCLE_LABELS = { off: 'Cycle', backdrop: 'Cycle: BG', material: 'Cycle: Style', both: 'Cycle: Both' };
 const CYCLE_INTERVAL_SEC = 25.0;
-const TARGET_FPS = 30; // Locked at 30 Hz for cool, quiet laptop operation.
+const DEFAULT_FPS = 30;
 const SETTINGS_KEY = 'snowflake.screensaver.settings.v1';
 
 function loadSettings() {
@@ -42,6 +42,7 @@ function saveSettings() {
       renderMode: state.activeMode,
       musicVoice: state.bells?.voice || state.savedVoice || 'orchestra',
       musicEngine: state.bells?.engineMode || state.savedEngine || 'gm',
+      targetFps: state.preferredFps || DEFAULT_FPS,
       audioDefaultsV2: true,
     }));
   } catch (_) {}
@@ -74,6 +75,13 @@ const state = {
           ['classic', 'studio', 'gm'].includes(initialSettings.musicEngine) ?
       initialSettings.musicEngine :
       'gm',
+  preferredFps: [30, 48, 60, 120].includes(initialSettings.targetFps) ?
+      initialSettings.targetFps :
+      DEFAULT_FPS,
+  supportedFps: [30, 60],
+  targetFps: [30, 60].includes(initialSettings.targetFps) ?
+      initialSettings.targetFps :
+      DEFAULT_FPS,
   dirty: true,
   paused: false,
   uiHidden: false,
@@ -783,6 +791,55 @@ function bindUI() {
     updateMusicUI(state.bells.currentTitle());
     bumpIdleChrome();
   });
+  const fpsBtn = document.getElementById('btn-fps');
+  const syncFpsBtn = () => {
+    if (!fpsBtn) return;
+    fpsBtn.textContent = `${state.targetFps} Hz`;
+    fpsBtn.style.display = state.supportedFps.length > 1 ? '' : 'none';
+  };
+  syncFpsBtn();
+  fpsBtn?.addEventListener('click', () => {
+    const idx = Math.max(0, state.supportedFps.indexOf(state.targetFps));
+    const next = state.supportedFps[(idx + 1) % state.supportedFps.length];
+    state.preferredFps = next;
+    state.targetFps = next;
+    state.labHandle?.setTargetFps?.(next);
+    syncFpsBtn();
+    saveSettings();
+    bumpIdleChrome();
+  });
+  // Probe native rAF refresh rate (~16 frames) to unlock 48 & 120 Hz only
+  // when the display refreshes at an integer multiple (120 Hz -> 30/60/120,
+  // 144/240 Hz -> 30/48/60/120).
+  {
+    let prev = 0;
+    let samples = 0;
+    let fastCount = 0;
+    let ultraCount = 0;
+    const probe = (ts) => {
+      if (prev > 0) {
+        const dt = ts - prev;
+        if (dt > 2 && dt < 50) {
+          samples++;
+          if (dt <= 7.2) ultraCount++;
+          if (dt <= 10.5) fastCount++;
+        }
+      }
+      prev = ts;
+      if (samples < 16) {
+        requestAnimationFrame(probe);
+      } else if (ultraCount >= 6 || fastCount >= 6) {
+        state.supportedFps =
+            ultraCount >= 6 ? [30, 48, 60, 120] : [30, 60, 120];
+        if (state.supportedFps.includes(state.preferredFps)) {
+          state.targetFps = state.preferredFps;
+          state.labHandle?.setTargetFps?.(state.targetFps);
+        }
+        syncFpsBtn();
+      }
+    };
+    requestAnimationFrame(probe);
+  }
   const fsBtn = document.getElementById('btn-fs');
   if (!document.documentElement.requestFullscreen) {
     fsBtn.style.display = 'none';
@@ -915,6 +972,7 @@ async function switchRenderMode(targetMode, reason = '') {
         getStudioMode: () => state.studioMode,
         getMaterialMode: () => state.materialMode,
         getPaused: () => state.paused,
+        getTargetFps: () => state.targetFps,
       });
     } else if (targetMode === '2d' || !navigator.gpu) {
       state.activeView = 'screensaver';
@@ -1277,7 +1335,7 @@ function startFallback2D(canvas, reason, myGen) {
   let elapsed = 0;
   function render2D(now) {
     if (myGen !== state.renderGen) return;
-    const minIntervalMs = 1000 / TARGET_FPS - 1.5;
+    const minIntervalMs = 1000 / (state.targetFps || DEFAULT_FPS) - 1.5;
     if (now - lastDraw < minIntervalMs && !state.dirty) {
       state.rafId = requestAnimationFrame(render2D);
       return;
@@ -1685,7 +1743,6 @@ async function startWebGPU3D(canvas, myGen) {
 
   let frameTimer = 0;
   let lastDraw = 0;
-  const frameIntervalMs = 1000 / TARGET_FPS;
   const scheduleNext = (delayMs = 0) => {
     if (myGen !== state.renderGen) return;
     if (delayMs > 4) {
@@ -1709,8 +1766,10 @@ async function startWebGPU3D(canvas, myGen) {
       return;
     }
     const sinceLast = now - lastDraw;
-    // Stay strictly vsync-locked inside rAF (29.3ms threshold locks cleanly to 2nd 60Hz / 4th 120Hz vsync).
-    if (sinceLast < frameIntervalMs - 4.0 && !state.dirty && !needsResize) {
+    const fps = state.targetFps || DEFAULT_FPS;
+    const frameIntervalMs = 1000 / fps;
+    const margin = fps >= 120 ? 1.5 : 4.0;
+    if (sinceLast < frameIntervalMs - margin && !state.dirty && !needsResize) {
       state.rafId = requestAnimationFrame(frame);
       return;
     }
