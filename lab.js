@@ -255,7 +255,7 @@ let hiresPipelineRef = null;
 async function ensureHiResLoaded(meta) {
   if (!meta || !gpuRef || !hiresPipelineRef || state.hiresCache.has(meta.id)) return;
   try {
-    const res = await fetch(`../assets/hires/${meta.file}`, { cache: 'force-cache' });
+    const res = await fetch(`./assets/hires/${meta.file}`, { cache: 'force-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     let ab;
     if (meta.file.endsWith('.gz') && typeof DecompressionStream !== 'undefined') {
@@ -295,7 +295,7 @@ async function ensureVolumeLoaded(meta) {
   if (!meta || !gpuRef || !volPipelineRef || state.volCache.has(meta.id)) return;
   state.volLoading = true;
   try {
-    const res = await fetch(`../assets/volumes/${meta.file}`, { cache: 'force-cache' });
+    const res = await fetch(`./assets/volumes/${meta.file}`, { cache: 'force-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const bytes = new Uint8Array(await res.arrayBuffer());
     const tex = uploadVolumeTexture(gpuRef.device, bytes, meta.vx, meta.vy, meta.vz, meta.id);
