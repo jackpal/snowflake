@@ -7,7 +7,7 @@
  * - Uses per-flake scissor rects + per-slot uniform buffers for locked 30 fps on high-DPR displays.
  */
 
-import {BellsPlayer} from './core/bells_synth.js?v=44';
+import {BellsPlayer} from './core/bells_synth.js?v=45';
 import {generateCrystalDna, HABITS, randomCrystalSeed} from './core/crystal_dna.js?v=8';
 import {quatFromAxisAngle, quatMul, quatNormalize} from './core/trackball.js?v=5';
 

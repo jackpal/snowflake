@@ -525,9 +525,10 @@ export class BellsPlayer {
 
     env.gain.setValueAtTime(0.0001, time);
     env.gain.linearRampToValueAtTime(peak, tAtkEnd);
+    let stopAt;
     if (sus < 0.001) {
       env.gain.exponentialRampToValueAtTime(0.0001, tAtkEnd + dec);
-      src.stop(tAtkEnd + dec + 0.05);
+      stopAt = tAtkEnd + dec + 0.05;
       this.lastAudibleEnd = Math.max(this.lastAudibleEnd, tAtkEnd + dec + 0.25);
     } else {
       const susGain = Math.max(0.0002, peak * sus);
@@ -535,7 +536,7 @@ export class BellsPlayer {
           susGain, Math.min(tHoldEnd, tAtkEnd + dec));
       env.gain.setValueAtTime(susGain, tHoldEnd);
       env.gain.exponentialRampToValueAtTime(0.0001, tHoldEnd + rel);
-      src.stop(tHoldEnd + rel + 0.05);
+      stopAt = tHoldEnd + rel + 0.05;
       this.lastAudibleEnd =
           Math.max(this.lastAudibleEnd, tHoldEnd + rel + 0.35);
     }
@@ -545,6 +546,7 @@ export class BellsPlayer {
     env.connect(pan);
     pan.connect(this.musicBus || this.master);
     src.start(time);
+    src.stop(stopAt);
 
     if (notify && this.onNoteStrike) {
       const delayMs = Math.max(0, (time - ctx.currentTime) * 1000);
