@@ -23,7 +23,7 @@ import { quatFromAxisAngle, quatMul, quatNormalize } from './core/trackball.js?v
 import { HABITS, generateCrystalDna, randomCrystalSeed } from './core/crystal_dna.js?v=8';
 import { BellsPlayer } from './core/bells_synth.js?v=36';
 import { ReiterGrower } from './reiter_grower.js?v=8';
-import { mountLab } from './lab.js?v=62';
+import { mountLab } from './lab.js?v=63';
 
 const STUDIOS = ['Midnight Mitten', 'Libbrecht Dark-Field', 'Bentley Silver Plate', 'Christmas Tree', 'Holiday Neon'];
 const MATERIALS = ['Mixed', 'Pure Ice', 'Silver', 'Snow'];
@@ -392,7 +392,7 @@ function hitTest2DFlake(f, px, py, w, h, scaleFactor) {
 async function ensureTextureLoaded(device, meta) {
   if (!meta) return null;
   if (state.texCache.has(meta.id)) return state.texCache.get(meta.id);
-  const res = await fetch(`../assets/hires/${meta.file}`, { cache: 'force-cache' });
+  const res = await fetch(`./assets/hires/${meta.file}`, { cache: 'force-cache' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   let ab;
   if (meta.file.endsWith('.gz') && typeof DecompressionStream !== 'undefined') {
